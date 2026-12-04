@@ -1,0 +1,62 @@
+/* Live & Analytics: leaderboard, scorecard, header job, and chart controls.
+   Builds on the tokens and components in styles.css. */
+
+/* A denser Analytics page: it's a reference sheet, not a landing page. */
+#analyticsView { gap: 10px; }
+#analyticsView .a-head { margin-bottom: 8px; }
+#aStatus:empty { display: none; }
+
+.ia-status {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel); color: var(--muted); font-size: 12px;
+}
+.ia-status.err { border-color: #6b2631; background: #2d1419; color: var(--red); }
+.ia-status button { padding: 4px 10px; flex: none; }
+
+/* Shared table helpers */
+.ia-dim { color: var(--muted); }
+.ia-best { color: var(--mint); font-weight: 700; }
+.ia-best .ia-dim { font-weight: 400; }
+.a-tbl tr.ia-click { cursor: pointer; }
+.a-tbl tr.ia-click:hover td { background: rgba(106, 168, 255, 0.08); }
+.a-tbl tr.ia-low td { opacity: 0.5; }
+.a-tbl th[data-dir]:not([data-dir=""])::after { content: " " attr(data-dir); color: var(--text); }
+
+/* Leaderboard: the less decisive columns give way first when the main pane is narrow. */
+.ia-lead-wrap { container-type: inline-size; }
+.ia-lead th, .ia-lead td { padding: 6px 7px; font-variant-numeric: tabular-nums; }
+.ia-f1cell { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.ia-range { width: 48px; height: 10px; flex: none; display: block; }
+.ia-lead td.ia-parent { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 960px) { .ia-lead .ia-opt { display: none; } }
+@container (max-width: 720px) { .ia-range { display: none; } }
+
+/* Legend overflow toggle */
+.a-leg-pill.ia-leg-more { color: var(--muted); border-style: dashed; }
+
+/* Reports fold into a summary line */
+details.ia-reports > summary, summary.ia-sum { cursor: pointer; list-style: none; margin-bottom: 0; }
+summary.ia-sum::-webkit-details-marker { display: none; }
+summary.ia-sum .a-title::before { content: "▸ "; color: var(--muted); }
+details[open] > summary.ia-sum { margin-bottom: 8px; }
+details[open] > summary.ia-sum .a-title::before { content: "▾ "; }
+
+/* "0–1" F1 scale toggle: off = fit to the data */
+.ia-scale { padding: 3px 8px; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+.ia-scale[aria-pressed="true"] { color: var(--text); border-color: var(--blue); background: #14223a; }
+.ia-legend-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+/* Live hero: a failed job's cause first */
+.ia-sub-err { display: block; color: var(--red); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.ia-sub-rest { display: block; margin-top: 2px; }
+
+/* Loss chart: the overfitting warning above it */
+.ia-overfit {
+  margin: 2px 0 8px; padding: 7px 10px; border: 1px solid #664221; border-radius: var(--radius);
+  background: #2d1f11; color: var(--orange); font-size: 12px; line-height: 1.4;
+}
+.ia-overfit[hidden] { display: none; }
+/* Leaderboard: no overfit gap column until a model logged its losses */
+.ia-no-gap .ia-gap, .ia-no-gap th[data-col="gap"] { display: none; }
+@container (max-width: 1100px) { .ia-lead:not(.ia-no-gap) .ia-opt { display: none; } }

@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Player Bot Studio</title>
+<link rel="stylesheet" href="/static/styles.css">
+<link rel="stylesheet" href="/static/insights.css">
+<link rel="stylesheet" href="/static/reviewer.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span><span class="brand-name">Player Bot <span class="brand-studio">Studio</span></span></div>
+  <nav class="view-switch" aria-label="Views">
+    <button id="viewBtnLive" onclick="setMainView('live')"><span id="liveDot" class="live-dot"></span>Live</button>
+    <button id="viewBtnTrain" onclick="setMainView('train')">Train</button>
+    <button id="viewBtnAnalytics" class="active" onclick="setMainView('analytics')">Analytics</button>
+    <button id="viewBtnReviewer" onclick="setMainView('reviewer')">Reviewer</button>
+  </nav>
+  <div class="header-job">
+    <span id="jobPill" class="pill">Idle</span>
+    <button id="jobStrip" class="job-strip" style="display:none" onclick="openHeaderJob()" title="Open the job in Live">
+      <span class="js-top"><span id="jsLabel"></span><span class="js-open" id="jsOpen">Watch ›</span></span>
+      <span class="lv-track small"><span id="jsFill" class="lv-fill-done"></span><span id="jsFillCur" class="lv-fill-cur"></span></span>
+    </button>
+    <button id="stopBtn" class="danger" style="display:none" onclick="stopJob(HEADER_JOB)">Stop</button>
+  </div>
+  <button id="hintsBtn" class="hints-btn" aria-expanded="false" aria-controls="hintsPop" title="Keyboard shortcuts (?)" onclick="toggleHints()">?</button>
+  <div id="hintsPop" class="hints-pop" hidden>
+    <div class="a-title" style="margin-bottom:6px">Keyboard shortcuts</div>
+    <div class="hints-sec" id="hintsReviewer"><strong>Reviewer</strong>
+      <span><span class="kbd">Space</span> play / pause</span><span><span class="kbd">←</span> <span class="kbd">→</span> frame</span>
+      <span><span class="kbd">Alt</span>+<span class="kbd">←</span> <span class="kbd">→</span> 1 second</span><span><span class="kbd">B</span> bad · <span class="kbd">X</span> skip</span>
+      <span><span class="kbd">N</span> / <span class="kbd">Shift+N</span> next / prev bad</span><span><span class="kbd">M</span> idle · <span class="kbd">C</span> coached (Shift = prev)</span>
+      <span><span class="kbd">D</span> / <span class="kbd">Shift+D</span> next / prev where the model disagreed</span>
+      <span><span class="kbd">I</span> / <span class="kbd">O</span> in / out</span><span><span class="kbd">1–9</span> tag span</span>
+      <span><span class="kbd">Enter</span> save edit</span><span><span class="kbd">Ctrl/⌘+Z</span> undo</span><span><span class="kbd">Esc</span> discard edit / clear span</span>
+    </div>
+    <div class="hints-sec"><strong>Anywhere</strong><span><span class="kbd">?</span> show / hide this list</span></div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside>
+
+    <div class="card">
+      <h3><span>Runs</span><span id="runCount" class="pill">0</span></h3>
+      <div class="form-row">
+        <input id="runSearch" type="text" placeholder="Find run by name" oninput="renderRuns()" />
+      </div>
+      <div class="form-row" id="tagFilterRow" style="display:none">
+        <label for="tagFilter">Find tag</label>
+        <select id="tagFilter" onchange="renderRuns(); if (RUN_DATA) {renderBookmarks(); renderEventQueue()}"></select>
+      </div>
+      <div class="run-meta" style="margin:-2px 0 8px">Set Train / Valid / Test roles and hold-outs in the <a href="/train" onclick="setMainView('train'); return false">Train</a> tab.</div>
+      <div id="runList" class="run-list"></div>
+    </div>
+  </aside>
+  <div id="splitter" class="splitter" title="Drag to resize sidebar"></div>
+
+  <main>
+    <div id="liveView" class="lv" style="display:none">
+      <div class="card lv-hero">
+        <div class="lv-hero-top">
+          <div style="min-width:0">
+            <div class="lv-eyebrow" id="lvEyebrow">No job selected</div>
+            <div class="lv-title" id="lvTitle">Nothing running</div>
+            <div class="lv-sub" id="lvSub">Start a training job to follow its progress here.</div>
+          </div>
+          <div class="lv-hero-actions">
+            <label class="lv-field"><span>Job</span>
+              <select id="jobSelect" onchange="connectEvents(); syncUrl()"><option value="">Latest job</option></select>
+            </label>
+            <label class="lv-field" id="lvCompareField"><span>Compare with</span>
+              <select id="lvCompare" onchange="COMPARE_ID = this.value; renderLive()"></select>
+            </label>
+            <button id="lvFinish" style="display:none" onclick="finishJob()" title="End training now and save the best epoch so far (the starred one), with its test score. Stop job discards the run instead.">Finish &amp; save</button>
+            <button id="lvStop" class="danger" style="display:none" onclick="stopJob()">Stop job</button>
+          </div>
+        </div>
+        <div id="lvProgress" class="lv-progress" style="display:none">
+          <div class="lv-track"><div id="lvFillDone" class="lv-fill-done"></div><div id="lvFillCur" class="lv-fill-cur"></div></div>
+          <div class="lv-progress-meta"><span id="lvProgLeft"></span><span id="lvProgRight"></span></div>
+        </div>
+      </div>
+
+      <div id="lvTrainOnly" class="lv" style="display:none">
+        <!-- Only a finished run has results, so they lead when shown. -->
+        <div class="card" id="lvResults" style="display:none"></div>
+
+        <div class="lv-tiles" id="lvTiles"></div>
+
+        <div class="lv-chart-grid" id="lvCharts">
+          <div class="card">
+            <div class="lv-ch-head">
+              <div><div class="a-title">Key accuracy</div><div class="a-sub" id="lvF1Read"></div></div>
+              <div class="ia-legend-row"><div class="lv-legend" id="lvF1Leg"></div><button class="ia-scale" aria-pressed="false" onclick="toggleF1Scale()" title="Show the full 0–1 scale instead of fitting the data">0–1</button></div>
+            </div>
+            <svg id="lvF1Svg" class="lv-svg"></svg>
+          </div>
+          <div class="card">
+            <div class="lv-ch-head">
+              <div><div class="a-title">Aim error</div><div class="a-sub" id="lvAimRead"></div></div>
+              <div class="lv-legend" id="lvAimLeg"></div>
+            </div>
+            <svg id="lvAimSvg" class="lv-svg"></svg>
+          </div>
+          <div class="card lv-span2" id="lvPickCard">
+            <div class="lv-ch-head">
+              <div><div class="a-title">Pick score</div><div class="a-sub" id="lvPickRead">This picks the saved epoch. Higher is better. ★ marks a new best.</div></div>
+            </div>
+            <svg id="lvPickSvg" class="lv-svg"></svg>
+          </div>
+          <div class="card lv-span2" id="lvLossCard" style="display:none">
+            <div class="lv-ch-head">
+              <div><div class="a-title">Loss: train vs valid</div><div class="a-sub" id="lvLossRead"></div></div>
+              <div class="lv-legend" id="lvLossLeg"></div>
+            </div>
+            <div class="ia-overfit" id="lvLossNote" role="status" hidden></div>
+            <svg id="lvLossSvg" class="lv-svg"></svg>
+          </div>
+        </div>
+
+        <div class="card" id="lvTagsCard" style="display:none">
+          <div class="a-head" style="margin-bottom:6px">
+            <div><div class="a-title">Bookmark tags on the valid run</div><div class="a-sub">Movement match counts frames where all four movement keys agree. Key in moment: for each key you pressed in most of a tag's bookmarks, how many of those bookmarks the model pressed it in too, and how often each of you presses it outside them. Lines show every epoch so far.</div></div>
+          </div>
+          <div class="a-tbl-wrap">
+            <table class="a-tbl">
+              <thead><tr><th>Tag</th><th class="a-num">Frames</th><th class="a-num">Move match</th><th>Trend</th><th class="a-num">Aim err</th><th>Trend</th><th>Key in moment</th></tr></thead>
+              <tbody id="lvTagsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="lv-bottom-grid">
+          <div class="card">
+            <div class="a-head" style="margin-bottom:6px">
+              <div><div class="a-title">Epochs</div><div class="a-sub">Newest first · hover to inspect on the charts</div></div>
+            </div>
+            <div class="lv-epoch-wrap">
+              <table class="a-tbl lv-epoch-tbl">
+                <thead><tr><th>Epoch</th><th class="a-num">Key F1</th><th class="a-num">Move F1</th><th class="a-num">Aim err</th><th class="a-num">Pick</th><th class="a-num">Time</th></tr></thead>
+                <tbody id="lvEpochBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="a-title" style="margin-bottom:8px">Setup</div>
+            <dl class="lv-setup" id="lvSetup"></dl>
+          </div>
+        </div>
+      </div>
+
+      <details class="card" id="lvLogCard">
+        <summary class="lv-log-sum"><span>Output</span><span id="lvLogCount" class="pill">0 lines</span></summary>
+        <div id="lvLog" class="log lv-log"></div>
+      </details>
+    </div>
+
+    <div id="trainView" class="tv" style="display:none">
+      <div class="card" id="tvFormCard">
+        <div class="a-head">
+          <div>
+            <div class="a-title">Train a model</div>
+            <div class="a-sub">Pick a starting point, name the result, and choose runs below. Each run's role decides how training uses it.</div>
+          </div>
+          <div class="a-controls">
+            <span id="trainGuard" class="tv-guard" role="status"></span>
+            <button id="trainBtn" class="primary" onclick="startTrain()">Train Model</button>
+          </div>
+        </div>
+        <div class="tv-form">
+          <div>
+            <div class="form-row">
+              <label for="trainFrom">From model</label>
+              <select id="trainFrom" onchange="onTrainFromChange()"><option value="">Fresh network (viewport pixels)</option></select>
+              <button type="button" id="trainUseRuns" style="display:none" onclick="useModelRuns(document.getElementById('trainFrom').value)"
+                      title="Set Train / Valid / Test to the runs this model was trained with. New runs go to Train.">Use its runs</button>
+            </div>
+            <div class="form-row">
+              <label for="trainOut">Model name</label>
+              <input id="trainOut" type="text" placeholder="e.g. target-policy" oninput="renderRuns(); renderTrainNote()" />
+            </div>
+          </div>
+          <div>
+            <div class="form-row">
+              <label for="trainTag">Practice tag</label>
+              <select id="trainTag"><option value="">Normal sampling</option></select>
+            </div>
+          </div>
+          <div>
+            <div class="form-row">
+              <label for="trainSteps" title="Optimizer steps to train for, rounded to whole epochs. More recordings make each epoch longer, so the run stays about the same length and the model sees more variety. Leave blank for the default, which is shorter when continuing from a model.">Steps</label>
+              <input id="trainSteps" type="number" placeholder="7500" min="100" max="100000" step="500" />
+            </div>
+            <div class="form-row">
+              <label for="trainCoachWeight">Coach ×</label>
+              <input id="trainCoachWeight" type="number" value="4" min="1" max="20" />
+            </div>
+          </div>
+        </div>
+        <details class="tv-knobs">
+          <summary>Model &amp; Recall Knobs</summary>
+          <div class="tv-form" style="margin-top:8px">
+            <div class="form-row">
+              <label for="trainMemory">Lookback</label>
+              <select id="trainMemory">
+                <option value="2f" selected>Fast (2 frames · best with GRU)</option>
+                <option value="0.5s">0.5s (4 frames)</option>
+                <option value="1.0s">1.0s (5 frames)</option>
+                <option value="2.0s">2.0s (6 frames)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label for="trainWidth">Model size</label>
+              <select id="trainWidth">
+                <option value="small">Small (32/64 ch)</option>
+                <option value="medium" selected>Medium (48/96 ch)</option>
+                <option value="large">Large (64/128 ch)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label for="trainGru">GRU memory</label>
+              <select id="trainGru">
+                <option value="0">Off (stateless)</option>
+                <option value="128" selected>128 (recommended)</option>
+                <option value="256">256 (deep recall)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label for="trainSeqLen">Clip frames</label>
+              <input id="trainSeqLen" type="number" value="16" min="4" max="48" />
+            </div>
+            <div class="form-row">
+              <label for="trainAimWeight">Aim wt</label>
+              <input id="trainAimWeight" type="number" value="2.5" step="0.5" min="0.5" max="20" />
+            </div>
+            <div class="form-row">
+              <label for="trainProgressWeight" title="Extra passes for curated human progress clips.">Progress ×</label>
+              <input id="trainProgressWeight" type="number" value="0" min="0" max="10" />
+            </div>
+            <div class="form-row">
+              <label for="trainLr" title="Leave blank for the default, which is gentler when continuing from a model.">Learn rate</label>
+              <input id="trainLr" type="number" placeholder="0.0015" step="0.0005" min="0.0001" max="0.01" />
+            </div>
+            <div class="form-row">
+              <label style="min-width:auto"><input id="trainAugment" type="checkbox" checked /> Color jitter</label>
+              <label style="min-width:auto" title="Train on runs held out from this model anyway (the runs marked Held out). Its scores on them stop meaning anything."><input id="trainAllowHoldout" type="checkbox" onchange="renderTrainNote()" /> Allow held-out runs</label>
+            </div>
+          </div>
+        </details>
+        <div id="trainSelectionNote" class="tv-note"></div>
+      </div>
+
+      <div class="card">
+        <div class="a-head">
+          <div>
+            <div class="a-title">Models <span id="modelCount" class="pill">0</span></div>
+            <div class="a-sub">Tree groups each model under the one it was trained from; click a column to sort (flat). The best score in each column is green. Click a model to see how it was trained, continue it, or play it.</div>
+          </div>
+          <div class="a-controls">
+            <div class="a-seg" id="modelViewSeg" role="group" aria-label="Model list layout">
+              <button type="button" data-view="tree" onclick="setModelView('tree')">Tree</button>
+              <button type="button" data-view="flat" onclick="setModelView('flat')">Flat</button>
+            </div>
+            <label id="modelOldWrap" class="tv-check" style="display:none"><input id="modelShowOld" type="checkbox" onchange="renderModels()" /> <span id="modelOldLabel">Show old-format</span></label>
+            <input id="modelSearch" type="text" placeholder="Filter models" aria-label="Filter models" oninput="renderModels()" style="min-width:180px" />
+          </div>
+        </div>
+        <div class="tv-models">
+          <div class="a-tbl-wrap tv-scroll">
+            <table class="a-tbl tv-tbl">
+              <thead id="modelHead"><tr><th data-sort="name">Model</th><th>Arch</th><th data-sort="from">From</th><th class="a-num" data-sort="runs">Runs</th><th data-sort="trained">Trained</th><th class="a-num" data-sort="valid" title="Key F1 on the validation runs (picked the epoch, so runs high)">Valid F1</th><th class="a-num" data-sort="test" title="Key F1 on the test runs, scored once. The small number is the change from its parent.">Test F1</th><th class="a-num" data-sort="aim" title="Lower is better">Aim err</th></tr></thead>
+              <tbody id="modelList"></tbody>
+            </table>
+          </div>
+          <div id="modelDetail" class="tv-detail"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="a-head">
+          <div>
+            <div class="a-title">Runs <span id="trainRunCount" class="pill">0</span></div>
+            <div class="a-sub" id="tvSplit"></div>
+          </div>
+          <div class="a-controls">
+            <input id="trainRunSearch" type="text" aria-label="Find run by name" placeholder="Find run by name" oninput="renderRuns()" style="min-width:160px" />
+            <select id="trainRunTag" aria-label="Filter by tag" onchange="renderRuns()" title="Only runs with a bookmark tag"></select>
+            <select id="trainIntegration" aria-label="Filter by integration" onchange="renderRuns()"></select>
+            <select id="trainRunRole" aria-label="Filter by role" onchange="renderRuns()">
+              <option value="">Any role</option>
+              <option value="train">Train</option>
+              <option value="valid">Valid</option>
+              <option value="test">Test</option>
+              <option value="off">Off</option>
+              <option value="unused">Never trained on</option>
+              <option value="held">Held out from this model</option>
+            </select>
+            <select id="trainRunSource" aria-label="Filter by source" onchange="renderRuns()">
+              <option value="">Any source</option>
+              <option value="practice">Synthetic lesson</option>
+              <option value="human">Human recordings</option>
+              <option value="policy">Policy recordings</option>
+              <option value="coached">Has coaching</option>
+            </select>
+            <select id="trainRunSort" aria-label="Sort runs" onchange="renderRuns()">
+              <option value="new">Newest</option>
+              <option value="old">Oldest</option>
+              <option value="name">Name</option>
+              <option value="long">Longest</option>
+              <option value="coached">Most coached</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row run-bulk">
+          <label title="Applies to the runs listed below, after the filters">Set shown runs to</label>
+          <span class="role-group">
+            <button type="button" class="role-btn train" onclick="setShownRoles('train')" title="Runs held out from this model go to Test instead">Train</button>
+            <button type="button" class="role-btn valid" onclick="setShownRoles('valid')">Valid</button>
+            <button type="button" class="role-btn test" onclick="setShownRoles('test')">Test</button>
+            <button type="button" class="role-btn" onclick="setShownRoles('off')">Off</button>
+          </span>
+        </div>
+        <div class="a-tbl-wrap tv-scroll tv-runs">
+          <table class="a-tbl tv-tbl">
+            <thead><tr><th></th><th>Run</th><th class="a-num">Length</th><th>Source</th><th>Labels</th><th title="Models whose latest revision trained on this run">Trained by</th><th>Role</th><th></th></tr></thead>
+            <tbody id="trainRunList"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <details class="card" id="holdoutCard" ontoggle="renderHoldouts()">
+        <summary class="ho-summary">
+          <span class="a-title">Hold-outs</span>
+          <span class="a-sub" id="holdoutSummary"></span>
+        </summary>
+        <div class="ho-bar">
+          <span class="ho-legend"><span class="ho-mark held">●</span> held out (never trained on) <span class="ho-mark trained">✓</span> latest revision trained on it <span class="ho-mark valid">V</span> validation <span class="ho-mark test">T</span> test · click a cell to hold out or release · rows follow the Runs filters above</span>
+          <button type="button" id="holdoutClear" class="warn" hidden onclick="clearDeletedHoldouts()"></button>
+        </div>
+        <div class="ho-wrap">
+          <table class="ho-tbl">
+            <thead id="holdoutHead"></thead>
+            <tbody id="holdoutBody"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+
+    <div id="analyticsView">
+      <div id="aStatus"></div>
+
+      <div class="card">
+        <div class="a-head" style="margin-bottom:6px">
+          <div>
+            <div class="a-title">Models leaderboard</div>
+            <div class="a-sub" id="aLeadSub"></div>
+          </div>
+        </div>
+        <div class="a-tbl-wrap ia-lead-wrap">
+          <table class="a-tbl ia-lead" id="aLeadTable">
+            <thead>
+              <tr>
+                <th data-col="name">Model</th>
+                <th data-col="test_f1" class="a-num" title="Key F1 on the test runs at the saved epoch, with its 90% range">Test key F1</th>
+                <th data-col="delta" class="a-num" title="Test key F1 change from the parent model, when both were tested on the same runs">Δ parent</th>
+                <th data-col="valid_f1" class="a-num" title="Key F1 on the valid runs, which picked the epoch (so it runs high)">Valid F1</th>
+                <th data-col="move_f1" class="a-num" title="Movement-key F1 on the test runs">Move F1</th>
+                <th data-col="aim" class="a-num" title="Mean aim error on the test runs; lower is better">Aim err</th>
+                <th data-col="saved_epoch" class="a-num" title="Saved epoch / epochs run">Saved ep</th>
+                <th data-col="gap" class="a-num" title="Overfit gap: valid loss minus training loss at the saved epoch. Bigger means the model fits its training runs better than new play. Blank for models trained before losses were logged.">Overfit gap</th>
+                <th data-col="parent">Parent</th>
+                <th data-col="runs" class="a-num ia-opt" title="Runs it trained on">Runs</th>
+                <th data-col="duration" class="a-num ia-opt">Took</th>
+                <th data-col="date" class="a-num ia-opt">Trained</th>
+              </tr>
+            </thead>
+            <tbody id="aLeadBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="a-head">
+          <div>
+            <div class="a-title">Training curves</div>
+            <div class="a-sub">Valid scores per epoch for each training job · ★ marks the saved epoch<span id="aChartNote"></span></div>
+          </div>
+          <div class="a-controls">
+            <div class="a-seg" id="aMetricTabs">
+              <button class="active" data-metric="f1">Key F1</button>
+              <button data-metric="move">Move F1</button>
+              <button data-metric="aim">Aim Err %</button>
+              <button data-metric="train_loss" title="Mean training loss over each epoch">Train loss</button>
+              <button data-metric="valid_loss" title="Loss on the valid runs after each epoch">Valid loss</button>
+            </div>
+            <div class="a-seg" id="aAxisTabs">
+              <button class="active" data-axis="epoch">By Epoch</button>
+              <button data-axis="steps">By Steps</button>
+            </div>
+            <button class="ia-scale" id="aScaleBtn" aria-pressed="false" onclick="toggleF1Scale()" title="Show the full 0–1 scale instead of fitting the data">0–1</button>
+            <button onclick="loadAnalytics()" title="Refresh analytics data">Refresh</button>
+          </div>
+        </div>
+        <div class="a-legend" id="aLegend"></div>
+        <div class="a-chart-wrap" id="aChartWrap">
+          <svg id="aMainSvg"></svg>
+          <div class="a-tooltip" id="aTooltip"></div>
+        </div>
+      </div>
+
+      <div class="card" id="aTagsCard" style="display:none">
+        <div class="a-head" style="margin-bottom:6px">
+          <div>
+            <div class="a-title">Bookmark Tag Breakdown</div>
+            <div class="a-sub" id="aTagsSub">Latest validation tag metrics</div>
+          </div>
+        </div>
+        <div class="a-tbl-wrap">
+          <table class="a-tbl">
+            <thead>
+              <tr><th>Tag</th><th class="a-num">Move Match</th><th class="a-num">Aim Err</th><th class="a-num">Frames</th><th>Key in moment</th></tr>
+            </thead>
+            <tbody id="aTagsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="a-head" style="margin-bottom:6px">
+          <div>
+            <div class="a-title">Training jobs</div>
+            <div class="a-sub">Scores at the epoch each job saved · click a row to open it in Live · click a header to sort</div>
+          </div>
+        </div>
+        <div class="a-tbl-wrap">
+          <table class="a-tbl" id="aRunTable">
+            <thead>
+              <tr>
+                <th data-col="id">Job</th>
+                <th data-col="label">Checkpoint</th>
+                <th data-col="arch">Arch</th>
+                <th data-col="epochs" class="a-num" title="Saved epoch · epochs run / planned">Saved ep</th>
+                <th data-col="spe" class="a-num">Steps/Ep</th>
+                <th data-col="f1" class="a-num">Key F1</th>
+                <th data-col="move" class="a-num">Move F1</th>
+                <th data-col="aim" class="a-num">Aim Err</th>
+                <th data-col="status">Status</th>
+              </tr>
+            </thead>
+            <tbody id="aRunTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <details class="card" id="aReportsCard">
+        <summary class="a-head ia-sum">
+          <div>
+            <div class="a-title">Reports</div>
+            <div class="a-sub">Markdown files in <span class="a-mono">reports/</span> · reloads when they change</div>
+          </div>
+          <span id="aReportMeta" class="pill">0 reports</span>
+        </summary>
+        <div class="rep-pills" id="aReportPills"></div>
+        <div id="aReportBody" class="md-body" style="color:var(--muted)">No reports yet. Write any <span class="a-mono">.md</span> file to <span class="a-mono">reports/</span> (see <span class="a-mono">reports/README.md</span>).</div>
+      </details>
+
+      <details class="card" style="padding:10px 14px">
+        <summary style="cursor:pointer;font-weight:600;color:var(--muted);font-size:12px">Acronym &amp; Metric Decoder</summary>
+        <div class="a-gloss-grid">
+          <div class="a-gloss-item"><strong class="a-mono">GRU (128)</strong><div style="color:var(--muted);font-size:11px;margin-top:2px">Gated Recurrent Unit: 128-dim short-term memory carried across frames.</div></div>
+          <div class="a-gloss-item"><strong class="a-mono">Key F1 (0–1)</strong><div style="color:var(--muted);font-size:11px;margin-top:2px">Precision/recall balance across the integration’s controls. 1.00 = exact match.</div></div>
+          <div class="a-gloss-item"><strong class="a-mono">Movement F1</strong><div style="color:var(--muted);font-size:11px;margin-top:2px">F1 across an integration’s directional controls, when present.</div></div>
+          <div class="a-gloss-item"><strong class="a-mono">Aim Error %</strong><div style="color:var(--muted);font-size:11px;margin-top:2px">Mean X/Y distance from teacher cursor as % of viewport size (15×10 heatmap).</div></div>
+          <div class="a-gloss-item"><strong class="a-mono">Burn-in (16+8)</strong><div style="color:var(--muted);font-size:11px;margin-top:2px">8 warm-up frames prime GRU hidden state before scoring gradients on 16 frames.</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div id="emptyState" class="card" style="display:none;text-align:center;padding:48px 20px;color:var(--muted)">
+      Select a run on the left to inspect frames, jump to idle/bad moments, or override aim &amp; keys directly.
+      <div id="rvRecent" class="rv-recent"></div>
+    </div>
+
+    <div id="reviewer" style="display:none;flex-direction:column;gap:12px">
+      <div class="card viewer-card" id="rvViewer">
+        <div class="rv-head">
+          <div class="rv-head-info">
+            <strong id="revTitle" style="font-size:15px"></strong>
+            <span id="revBadge" class="pill"></span>
+            <span id="revFrameInfo" class="rv-frame-info"></span>
+          </div>
+          <div class="rv-head-tools">
+            <div class="a-seg" id="zoomSeg" role="group" aria-label="Frame viewer zoom">
+              <button type="button" data-zoom="1" aria-pressed="false" onclick="setViewerZoom('1')">1×</button>
+              <button type="button" class="active" data-zoom="2" aria-pressed="true" onclick="setViewerZoom('2')">2×</button>
+              <button type="button" data-zoom="fit" aria-pressed="false" onclick="setViewerZoom('fit')" title="Fill the space beside the editor">Fit</button>
+            </div>
+            <div class="rv-jump" role="group" aria-label="Jump to bad frames">
+              <button type="button" onclick="jumpNext('bad', -1)" title="Previous bad frame (Shift+N)" aria-label="Previous bad frame">‹</button>
+              <button type="button" onclick="jumpNext('bad')" title="Next bad frame (N)">Bad</button>
+              <button type="button" onclick="jumpNext('bad')" title="Next bad frame (N)" aria-label="Next bad frame">›</button>
+            </div>
+            <div class="rv-jump" role="group" aria-label="Jump to idle frames">
+              <button type="button" onclick="jumpNext('idle', -1)" title="Previous idle frame (Shift+M)" aria-label="Previous idle frame">‹</button>
+              <button type="button" onclick="jumpNext('idle')" title="Next idle frame (M)">Idle</button>
+              <button type="button" onclick="jumpNext('idle')" title="Next idle frame (M)" aria-label="Next idle frame">›</button>
+            </div>
+            <div class="rv-jump" role="group" aria-label="Jump to coached frames">
+              <button type="button" onclick="jumpNext('coached', -1)" title="Previous coached frame (Shift+C)" aria-label="Previous coached frame">‹</button>
+              <button type="button" onclick="jumpNext('coached')" title="Next coached frame (C)">Coached</button>
+              <button type="button" onclick="jumpNext('coached')" title="Next coached frame (C)" aria-label="Next coached frame">›</button>
+            </div>
+            <div class="rv-jump" id="rvJumpDisagree" role="group" aria-label="Jump to coached frames where the model disagreed" hidden>
+              <button type="button" onclick="jumpNext('disagree', -1)" title="Previous coached frame where the model would have done otherwise (Shift+D)" aria-label="Previous disagreement">‹</button>
+              <button type="button" onclick="jumpNext('disagree')" title="Next coached frame where the model would have done otherwise (D)">Disagree</button>
+              <button type="button" onclick="jumpNext('disagree')" title="Next coached frame where the model would have done otherwise (D)" aria-label="Next disagreement">›</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="rv-stage" id="rvStage">
+          <div class="viewer-wrap">
+            <canvas id="frameCanvas" width="1152" height="768"></canvas>
+          </div>
+        </div>
+
+        <div class="rv-scrub">
+          <div class="scrubber-stack">
+            <canvas id="timelineCanvas" class="timeline" width="900" height="36" aria-hidden="true"></canvas>
+            <div id="tlTip" class="rv-tip" hidden></div>
+            <input id="scrubber" type="range" min="0" max="0" value="0" aria-label="Frame" oninput="goTo(Number(this.value))" />
+          </div>
+          <div class="rv-legend">
+            <span class="rv-sw" style="--c:#4978b8">Human</span>
+            <span class="rv-sw" style="--c:#78fcd7">Coached / edited</span>
+            <span class="rv-sw" style="--c:#ffad63">Model</span>
+            <span class="rv-sw" style="--c:#26344d">Idle</span>
+            <span class="rv-sw" style="--c:#ff6b7a">Bad</span>
+            <span class="rv-sw" style="--c:#6b7290">Skip</span>
+            <span class="rv-sw" style="--c:#b38cff">Bookmark</span>
+            <span class="rv-sw tick" style="--c:#e6ebff">Event</span>
+            <span class="rv-sw" id="rvLegendDisagree" style="--c:#ffd166" title="Coached frames where the model would have used different controls or aimed elsewhere" hidden>Model disagreed</span>
+            <span style="flex:1"></span>
+            <span class="rv-legend-label">Overlays</span>
+            <div class="a-seg" id="overlaySeg" role="group" aria-label="Frame overlays">
+              <button type="button" data-overlay="keys" title="The keys held on this frame">Keys</button>
+              <button type="button" data-overlay="trail" title="Aim over the last second">Aim trail</button>
+              <button type="button" data-overlay="model" title="On coached frames: the model's own aim (yellow ×) and keys (yellow dots)">Model</button>
+            </div>
+          </div>
+          <div class="transport">
+            <button id="playPauseBtn" onclick="togglePlay()">Play</button>
+            <button onclick="stepSeconds(-1)" title="Back 1 second (Alt+←)">-1s</button>
+            <button onclick="step(-1)" aria-label="Previous frame" title="Previous frame (←)">◀</button>
+            <button onclick="step(1)" aria-label="Next frame" title="Next frame (→)">▶</button>
+            <button onclick="stepSeconds(1)" title="Forward 1 second (Alt+→)">+1s</button>
+            <span id="scrubberTime" class="scrubber-time">0.00s / 0.00s</span>
+            <span style="flex:1"></span>
+            <span id="spanInfo" class="rv-span-info"></span>
+            <button onclick="setBookmarkEdge('in')" title="i: the span's in point. With a bookmark selected, moves its start here.">Set in (i)</button>
+            <button onclick="setBookmarkEdge('out')" title="o: the span's out point. With a bookmark selected, moves its end here.">Set out (o)</button>
+          </div>
+        </div>
+      </div>
+
+      <section class="card">
+        <h3>Bookmarks</h3>
+        <div id="quickTags" class="quick-tags" aria-label="Common bookmark tags"></div>
+        <form id="bookmarkForm" class="form-row">
+          <label for="bookmarkTag">Tag</label>
+          <div class="tag-picker">
+            <input id="bookmarkTag" type="text" role="combobox" aria-autocomplete="list"
+                   aria-controls="tagChoices" aria-expanded="false" autocomplete="off" maxlength="64"
+                   required placeholder="e.g. switched_targets" />
+            <ul id="tagChoices" role="listbox" aria-label="Tag suggestions" hidden></ul>
+          </div>
+          <label for="bookmarkUse">Use</label>
+          <select id="bookmarkUse" required>
+            <option value="" disabled>Choose use</option>
+            <option value="practice" selected>Practice</option>
+            <option value="analysis">Analysis only</option>
+          </select>
+          <button id="saveBookmark" type="submit" class="primary">Save bookmark</button>
+        </form>
+        <div id="bookmarkRange" style="color:var(--muted)"></div>
+        <div id="bookmarkList" class="span-list"></div>
+        <details id="autoBookmarks" hidden>
+          <summary id="autoSummary"></summary>
+          <div id="autoList" class="span-list"></div>
+        </details>
+        <details id="eventReview" hidden>
+          <summary>Browse other logged events</summary>
+          <div class="transport">
+            <label for="eventFilter">Logged events</label>
+            <select id="eventFilter"></select>
+            <span id="eventStatus" role="status"></span>
+          </div>
+          <div id="eventList" class="span-list"></div>
+          <button id="moreEvents" type="button" hidden>Show more events</button>
+        </details>
+        <div class="transport" style="margin-top:10px">
+          <label for="suggestionTag">Tag to suggest</label>
+          <select id="suggestionTag"></select>
+          <button id="suggestBookmarks" type="button" disabled>Suggest bookmarks</button>
+          <span id="suggestionStatus" role="status" style="color:var(--muted)"></span>
+        </div>
+        <div id="suggestionList" class="span-list"></div>
+      </section>
+
+      <section class="card rv-editor" id="rvEditor" aria-label="Frame editor">
+        <h3>
+          <span>Frame Editor</span>
+          <span id="rvDirty" class="pill orange" hidden>Unsaved edit</span>
+        </h3>
+        <div class="rv-editor-hint">Click the frame to aim, toggle keys to correct. <span class="kbd">Enter</span> saves, <span class="kbd">Esc</span> discards.</div>
+        <div id="keysGrid" class="keys-grid" role="group" aria-label="Keys held on this frame"></div>
+        <div id="rvAimInfo" class="rv-aim"></div>
+        <div id="rvModel" class="rv-model" aria-label="What the model chose on this frame" hidden></div>
+        <div class="rv-editor-actions">
+          <button id="rvSave" class="primary" onclick="saveCorrection()">Save Correction (Teach)</button>
+          <button id="rvDiscard" type="button" onclick="revertEdit()" hidden>Discard</button>
+          <button class="danger" onclick="toggleFlag('bad')">Toggle Bad (B)</button>
+          <button class="warn" onclick="toggleFlag('skip')">Toggle Skip (X)</button>
+        </div>
+        <div class="rv-editor-span">
+          <div id="spanTarget" class="rv-span-target"></div>
+          <button data-span onclick="applySpan({bad:true})">Span → Bad</button>
+          <button data-span onclick="applySpan({skip:true})">Span → Skip</button>
+          <button data-span onclick="applySpan({clear:true})">Clear Span</button>
+        </div>
+        <div class="rv-undo">
+          <button id="rvUndo" type="button" onclick="undoLast()" disabled>Undo</button>
+          <span id="rvUndoLabel"></span>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+<script src="/static/catalog.js"></script>
+<script src="/static/charts.js"></script>
+<script src="/static/live.js"></script>
+<script src="/static/reviewer_timeline.js"></script>
+<script src="/static/reviewer.js"></script>
+<script src="/static/analytics.js"></script>
+<script src="/static/reports.js"></script>
+<script src="/static/router.js"></script>
+</body>
+</html>

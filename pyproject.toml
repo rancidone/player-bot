@@ -1,0 +1,12 @@
+[project]
+name = "player-bot"
+version = "0.1.0"
+description = "Learn to play from game frames and human input"
+requires-python = ">=3.12,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "numpy>=1.26,<3",
+    "pillow>=10",
+    "torch>=2.4,<3",
+]

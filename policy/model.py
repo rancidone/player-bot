@@ -1,0 +1,389 @@
+"""Visual-recurrent policy network, inference wrapper, and checkpoint loader."""
+
+import math
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from policy.config import (
+    AIM_KEY_DIM,
+    AIM_SHARED_GRAD,
+    AIM_SIGMA,
+    FORMAT,
+    MEMORY_PRESETS,
+    SEE_CLASSES,
+    SIZE,
+    STILL,
+    WIDTH_PRESETS,
+    best_device,
+)
+from policy.data import History, encode_hud
+from action_schema import DEFAULT_SCHEMA, HUD_KEYS, ActionSchema
+
+
+class SpatialSoftmax(nn.Module):
+    """Turn each feature map channel into an expected (x, y) screen coordinate."""
+
+    def __init__(self, height, width):
+        super().__init__()
+        ys = torch.linspace(0.0, 1.0, height)
+        xs = torch.linspace(0.0, 1.0, width)
+        grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
+        self.register_buffer("grid_x", grid_x.reshape(1, 1, -1))
+        self.register_buffer("grid_y", grid_y.reshape(1, 1, -1))
+        self.log_temp = nn.Parameter(torch.zeros(1))
+
+    def forward(self, features):
+        b, c, h, w = features.shape
+        temp = self.log_temp.exp().clamp(0.1, 10.0)
+        weights = F.softmax(features.reshape(b, c, h * w) / temp, dim=-1)
+        ex = (weights * self.grid_x).sum(dim=-1)
+        ey = (weights * self.grid_y).sum(dim=-1)
+        return torch.cat([ex, ey], dim=-1)
+
+
+class Player(nn.Module):
+    """CoordConv + Spatial Softmax (with sharp logit head) + Max/Mean Pool + HUD + GRU.
+
+    Movement is one of 9 directions. Aim is a heatmap over the 15 x 10 vision grid
+    (the GRU state picks among visible features, plus an offset inside the chosen
+    cell): a single regressed point would average between two good targets, while
+    a heatmap keeps both and aims at the likelier one.
+    """
+
+    def __init__(self, hud_dim=len(HUD_KEYS), memory=MEMORY_PRESETS["2f"], width="medium", gru_dim=128, *, schema=DEFAULT_SCHEMA):
+        super().__init__()
+        self.size = SIZE
+        self.schema = schema
+        self.move_columns = schema.movement_columns
+        self.hud_dim = hud_dim
+        self.memory = tuple(memory)
+        self.width = width
+        self.gru_dim = int(gru_dim)
+        c1, c2 = WIDTH_PRESETS[width]
+        w, h = SIZE
+        self.grid = (h // 16, w // 16)
+        ys = torch.linspace(-1.0, 1.0, h)
+        xs = torch.linspace(-1.0, 1.0, w)
+        grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
+        self.register_buffer("coords", torch.stack([grid_x, grid_y]).unsqueeze(0))
+        self.vision = nn.Sequential(
+            nn.Conv2d(3 * len(self.memory) + 2, c1, 5, stride=2, padding=2),
+            nn.GroupNorm(8, c1),
+            nn.SiLU(),
+            nn.Conv2d(c1, c2, 3, stride=2, padding=1),
+            nn.GroupNorm(8, c2),
+            nn.SiLU(),
+            nn.Conv2d(c2, c2, 3, stride=2, padding=1),
+            nn.GroupNorm(8, c2),
+            nn.SiLU(),
+            nn.Conv2d(c2, c2, 3, stride=2, padding=1),
+            nn.GroupNorm(8, c2),
+            nn.SiLU(),
+        )
+        self.spatial = SpatialSoftmax(*self.grid)
+        # Unbounded 1x1 conv logits so SpatialSoftmax can peak sharply on visually salient regions.
+        self.keypoint_conv = nn.Conv2d(c2, 32, 1)
+        vision_dim = 32 * 2 + c2 * 2  # 32 (x,y) keypoints + max-pool + mean-pool
+        self.hud_net = (
+            nn.Sequential(nn.Linear(hud_dim, 64), nn.SiLU()) if hud_dim > 0 else None
+        )
+        feat_dim = vision_dim + (64 if hud_dim > 0 else 0)
+        self.gru = nn.GRU(feat_dim, self.gru_dim, batch_first=True) if self.gru_dim > 0 else None
+        head_in = self.gru_dim if self.gru is not None else feat_dim
+        self.keyboard = nn.Sequential(
+            nn.Linear(head_in, 128),
+            nn.SiLU(),
+            nn.Dropout(0.1),
+            nn.Linear(128, len(schema.actions)),
+        )
+        self.movement = nn.Sequential(
+            nn.Linear(head_in, 128),
+            nn.SiLU(),
+            nn.Dropout(0.1),
+            nn.Linear(128, 9),
+        ) if self.move_columns else None
+        # Which of up, left, down, right each class holds.
+        table = torch.zeros(9, 4, dtype=torch.bool)
+        for c in range(9):
+            dx, dy = c % 3 - 1, c // 3 - 1
+            table[c] = torch.tensor([dy < 0, dx < 0, dy > 0, dx > 0])
+        self.register_buffer("move_table", table, persistent=False)
+        # Each aim cell scores as (what the memory is looking for) . (what is there),
+        # plus a bottom-up saliency term.
+        self.aim_query = nn.Linear(head_in, AIM_KEY_DIM)
+        self.aim_keys = nn.Conv2d(c2, AIM_KEY_DIM, 1)
+        self.aim_saliency = nn.Conv2d(c2, 1, 1)
+        self.aim_offset_map = nn.Conv2d(c2, 2, 1)
+        self.aim_offset_ctx = nn.Linear(head_in, 2)
+        # Training-only: which grid cells hold each SEE_CLASSES object. Play never
+        # reads it; its loss teaches the vision layers to notice those objects.
+        self.sees = nn.Conv2d(c2, len(SEE_CLASSES), 1)
+
+    def _encode_steps(self, frames, hud=None):
+        coords = self.coords
+        if frames.shape[-2:] == coords.shape[-2:]:
+            maps = self.vision(torch.cat([frames, coords.expand(frames.shape[0], -1, -1, -1)], dim=1))
+        else:
+            height, width = frames.shape[-2:]
+            if (width, height) != (2 * SIZE[0], 2 * SIZE[1]):
+                raise ValueError("Expected the standard input size or twice its dimensions.")
+            coords = F.interpolate(coords, size=(height, width), mode="bilinear", align_corners=True)
+            inputs = torch.cat([frames, coords.expand(frames.shape[0], -1, -1, -1)], dim=1)
+            # See the native pixels with the first filters, then match the existing
+            # feature map size so the recurrent and action heads can reuse their weights.
+            maps = F.avg_pool2d(self.vision[0](inputs), 2)
+            for layer in list(self.vision)[1:]:
+                maps = layer(maps)
+        parts = [
+            self.spatial(self.keypoint_conv(maps)),
+            maps.amax(dim=(2, 3)),
+            maps.mean(dim=(2, 3)),
+        ]
+        if self.hud_net is not None:
+            if getattr(self, "pixels_only", False):
+                hud = None
+            if hud is None:
+                hud = encode_hud(None, self.hud_dim).to(frames.device, frames.dtype).expand(frames.shape[0], -1)
+            parts.append(self.hud_net(hud))
+        return torch.cat(parts, dim=-1), maps
+
+    def _aim_heatmap(self, ctx, maps):
+        """Cell logits [N, H*W], in-cell offsets [N, H*W, 2], and the decoded point [N, 2]."""
+        query = self.aim_query(ctx)
+        keys = self.aim_keys(maps).flatten(2)
+        logits = (query.unsqueeze(1) @ keys).squeeze(1) / math.sqrt(keys.shape[1])
+        logits = logits + self.aim_saliency(maps).flatten(1)
+        offsets = (
+            self.aim_offset_map(maps).flatten(2).transpose(1, 2)
+            + self.aim_offset_ctx(ctx).unsqueeze(1)
+        ).sigmoid()
+        best = logits.argmax(dim=-1)
+        offset = offsets.gather(1, best[:, None, None].expand(-1, 1, 2)).squeeze(1)
+        gh, gw = self.grid
+        point = torch.stack(
+            [((best % gw).to(offset.dtype) + offset[:, 0]) / gw,
+             ((best // gw).to(offset.dtype) + offset[:, 1]) / gh],
+            dim=-1,
+        )
+        return logits, offsets, point
+
+    def _run(self, frames, hud=None, hidden=None, *, include_seeing=True):
+        """Everything the heads produce. Frames are [B, T, C, H, W] or [B, C, H, W].
+
+        "states" is the GRU output after each step, which for a one-layer GRU is
+        the hidden state itself, so training can store it and resume from it.
+        """
+        seq = frames.ndim == 5
+        b, t = (frames.shape[0], frames.shape[1]) if seq else (frames.shape[0], 1)
+        flat_f = frames.reshape(b * t, *frames.shape[-3:])
+        flat_h = hud.reshape(b * t, -1) if hud is not None else None
+        feat, maps = self._encode_steps(flat_f, flat_h)
+        feat = feat.reshape(b, t, -1)
+        next_hidden = hidden
+        if self.gru is not None:
+            feat, next_hidden = self.gru(feat, hidden)
+        out = {
+            "keys": self.keyboard(feat),
+            "hidden": next_hidden,
+            "states": feat if self.gru is not None else None,
+        }
+        if self.movement is not None:
+            move_logits = self.movement(feat)
+            out["move_logits"] = move_logits
+            # Decide in two steps: move at all, then which way. Taking the single
+            # likeliest class would favor standing still, the one class that isn't
+            # split eight ways, even when moving somewhere is more likely overall.
+            probs = move_logits.float().softmax(dim=-1)
+            ways = probs.clone()
+            ways[..., STILL] = -1.0
+            choice = torch.where(probs[..., STILL] >= 0.5, STILL, ways.argmax(dim=-1))
+            # Write the decision into the movement keys as a firm yes/no, so play,
+            # replay and scoring read movement as keys.
+            held = self.move_table[choice]
+            firm = torch.where(held, 20.0, -20.0).to(out["keys"].dtype)
+            keys = out["keys"].clone()
+            keys[..., self.move_columns] = firm
+            out["keys"] = keys
+        logits, offsets, point = self._aim_heatmap(
+            scale_grad(feat.reshape(b * t, -1), AIM_SHARED_GRAD),
+            scale_grad(maps, AIM_SHARED_GRAD),
+        )
+        out["aim_logits"] = logits.reshape(b, t, -1)
+        out["aim_offsets"] = offsets.reshape(b, t, -1, 2)
+        out["aim"] = point.reshape(b, t, 2)
+        if include_seeing:
+            out["see_logits"] = self.sees(maps).reshape(b, t, len(SEE_CLASSES), *self.grid)
+        if not seq:
+            for name in ("keys", "states", "move_logits", "aim_logits", "aim_offsets", "aim", "see_logits"):
+                if out.get(name) is not None:
+                    out[name] = out[name].squeeze(1)
+        return out
+
+    def forward(self, frames, hud=None, hidden=None, return_hidden=False):
+        out = self._run(frames, hud, hidden, include_seeing=False)
+        if return_hidden:
+            return out["keys"], out["aim"], out["hidden"]
+        return out["keys"], out["aim"]
+
+
+def move_class(keys, columns):
+    """The 9-way movement class of action vectors; opposite keys cancel."""
+    up, left, down, right = (keys[..., c] > 0.5 for c in columns)
+    dx = right.long() - left.long()
+    dy = down.long() - up.long()
+    return (dy + 1) * 3 + (dx + 1)
+
+
+def scale_grad(x, scale):
+    """x unchanged going forward; its gradient multiplied by `scale` going back."""
+    return x * scale + x.detach() * (1.0 - scale)
+
+
+def heatmap_aim_loss(logits, offsets, target, grid):
+    """Cross-entropy toward a soft blob around the demonstrated aim, plus the in-cell offset.
+
+    logits [N, H*W], offsets [N, H*W, 2], target [N, 2] as fractions of the picture.
+    """
+    gh, gw = grid
+    gx = target[:, 0].clamp(0.0, 1.0 - 1e-6) * gw
+    gy = target[:, 1].clamp(0.0, 1.0 - 1e-6) * gh
+    xs = torch.arange(gw, device=target.device, dtype=target.dtype) + 0.5
+    ys = torch.arange(gh, device=target.device, dtype=target.dtype) + 0.5
+    d2 = (xs[None, None, :] - gx[:, None, None]) ** 2 + (ys[None, :, None] - gy[:, None, None]) ** 2
+    soft = torch.softmax(-d2.flatten(1) / (2 * AIM_SIGMA ** 2), dim=-1)
+    ce = -(soft * F.log_softmax(logits.float(), dim=-1)).sum(dim=-1).mean()
+    cx, cy = gx.floor(), gy.floor()
+    cell = (cy * gw + cx).long()
+    chosen = offsets.gather(1, cell[:, None, None].expand(-1, 1, 2)).squeeze(1)
+    offset_loss = F.smooth_l1_loss(chosen.float(), torch.stack([gx - cx, gy - cy], dim=-1), beta=0.05)
+    return ce, offset_loss
+
+
+def _decode_action(logits, aim, threshold, actions):
+    t = min(max(float(threshold), 0.01), 0.99)
+    cutoff = math.log(t / (1.0 - t))
+    keys = [k for k, v in zip(actions, logits[0].cpu()) if v.item() > cutoff]
+    return keys, aim[0].cpu().tolist()
+
+
+class PolicyState:
+    """Stateful wrapper for live play & replay (visual history + GRU hidden)."""
+
+    def __init__(self, model):
+        self.model = model
+        self.history = History(size=model.size, memory=model.memory)
+        self.hidden = None
+        self.last = None  # (key logits, aim) from the latest picture, for proposal()
+
+    def _forward(self, frame, hud):
+        frames = self.history.push(frame)
+        device = next(self.model.parameters()).device
+        hud_t = encode_hud(hud, self.model.hud_dim).unsqueeze(0).to(device)
+        logits, aim, self.hidden = self.model(
+            frames.unsqueeze(0).to(device),
+            hud=hud_t,
+            hidden=self.hidden,
+            return_hidden=True,
+        )
+        self.last = (logits, aim)
+        return logits, aim
+
+    @torch.inference_mode()
+    def step(self, frame, hud=None, threshold=0.5):
+        logits, aim = self._forward(frame, hud)
+        return _decode_action(logits, aim, threshold, self.model.schema.actions)
+
+    @torch.inference_mode()
+    def observe_human(self, frame, keys, aim, hud=None):
+        """Keep visual & GRU memory synced while the human is coaching.
+
+        The network still runs on every coached picture, so proposal() can say what
+        it would have done; nothing it proposes here is sent to the game.
+        """
+        self._forward(frame, hud)
+
+    def proposal(self, threshold=0.5):
+        """What the network itself chose for the latest picture.
+
+        (keys, aim, probs): probs maps each key it decides on its own to its
+        probability. Movement keys are left out, as movement is one 9-way choice
+        that is written into the key logits as a firm yes or no.
+        """
+        if self.last is None:
+            return None
+        logits, aim = self.last
+        keys, aim = _decode_action(logits, aim, threshold, self.model.schema.actions)
+        values = torch.sigmoid(logits[0].float()).cpu().tolist()
+        probs = {k: p for c, (k, p) in enumerate(zip(self.model.schema.actions, values)) if c not in self.model.move_columns}
+        return keys, aim, probs
+
+
+@torch.inference_mode()
+def action(model, frames, threshold=0.5, hud=None):
+    device = next(model.parameters()).device
+    hud_t = encode_hud(hud, model.hud_dim).unsqueeze(0).to(device)
+    key_logits, aim = model(frames.unsqueeze(0).to(device), hud=hud_t)
+    return _decode_action(key_logits, aim, threshold, model.schema.actions)
+
+
+def checkpoint_schema(state):
+    fmt = state.get("format")
+    if fmt not in (7, FORMAT) or state.get("aim_head") != "heatmap":
+        raise ValueError(f"Unsupported model format {fmt}. Train a new model.")
+    schema = DEFAULT_SCHEMA if fmt == 7 else ActionSchema.from_dict(state.get("action_schema"))
+    move_head = "nine" if schema.movement else "none"
+    if state.get("keys") != list(schema.actions) or state.get("move_head") != move_head:
+        raise ValueError("The checkpoint heads do not match its action schema.")
+    if any(k in state for k in ("progression_policy", "reward_policy")) or any(
+        entry.get("see_frames", 0) and entry.get("see_weight", 0) for entry in state.get("training_history", [])
+    ):
+        raise ValueError("Choose a demonstration-only checkpoint.")
+    if state.get("hud_keys") != list(HUD_KEYS):
+        raise ValueError("This checkpoint needs a different HUD layout. Train a new model.")
+    return schema
+
+
+def load_model(path):
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    try:
+        schema = checkpoint_schema(state)
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from error
+    model = Player(
+        hud_dim=len(state["hud_keys"]),
+        memory=tuple(state["memory"]),
+        width=state["width"],
+        gru_dim=int(state["gru_dim"]),
+        schema=schema,
+    )
+    model.size = tuple(state.get("size", SIZE))
+    if model.size not in (SIZE, (2 * SIZE[0], 2 * SIZE[1])):
+        raise ValueError(f"Unsupported input size {model.size} in {path}.")
+    # Every weight must match exactly. A loose load leaves unmatched layers at their
+    # random starting values and the model plays badly without saying why.
+    result = model.load_state_dict(state["weights"], strict=False)
+    # Models from before the seeing head lack it. Play never uses it, and training
+    # from such a model starts it fresh, so only those weights may be missing.
+    missing = [k for k in result.missing_keys if not k.startswith("sees.")]
+    if missing or result.unexpected_keys:
+        problems = []
+        if missing:
+            problems.append("missing " + ", ".join(missing[:6]) + (" ..." if len(missing) > 6 else ""))
+        if result.unexpected_keys:
+            problems.append("unexpected " + ", ".join(result.unexpected_keys[:6])
+                            + (" ..." if len(result.unexpected_keys) > 6 else ""))
+        raise ValueError(
+            f"{path} doesn't match the network this code builds for it "
+            f"({'; '.join(problems)}). Train a new model."
+        )
+    model.pixels_only = state.get("pixels_only", False)
+    model.ratio = state["ratio"]
+    model.revision = int(state.get("revision", 1))
+    model.training_history = state.get("training_history") or [{
+        "revision": model.revision,
+        "sessions": state.get("sessions", []),
+        "parent": state.get("parent"),
+    }]
+    model.to(best_device())
+    return model.eval()
