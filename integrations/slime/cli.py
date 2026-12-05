@@ -1,8 +1,8 @@
 """Register commands for the Slime adapter."""
 
+import argparse
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -30,41 +30,45 @@ def add_commands(subparsers):
     capture.add_argument("--capture-controls", action="store_true", help="preserve the capture's full action vocabulary")
     capture.set_defaults(adapter_command=_import_recording, foreground=True)
 
-    fit = subparsers.add_parser("train-whims", help="fit a Slime choice model from measured outcomes")
-    fit.add_argument("outcomes", type=Path, help="JSON Lines with menu, chosen_id (or null), and numeric reward")
+    fit = subparsers.add_parser("train-choices", aliases=["train-whims"], help="fit a choice model from measured outcomes")
+    fit.add_argument("outcomes", type=Path, help="JSON Lines with decision, chosen_id (or null), and numeric reward")
     fit.add_argument("--from-model", type=Path, required=True)
     fit.add_argument("--out", type=Path, required=True)
     fit.add_argument("--epochs", type=positive, default=100)
     fit.add_argument("--seed", type=int, default=0)
-    fit.set_defaults(adapter_command=_train_whims)
+    fit.set_defaults(adapter_command=_train_choices)
 
-    sample = subparsers.add_parser("sample-whim", help="sample a model choice from recorded Slime decision metadata")
+    sample = subparsers.add_parser("sample-choice", aliases=["sample-whim"], help="sample from recorded decision metadata")
     sample.add_argument("run", type=Path, help="imported Slime recording")
     sample.add_argument("--frame", type=int, required=True, help="zero-based frame index in the recording")
     sample.add_argument("--model", type=Path, required=True)
-    sample.set_defaults(adapter_command=_sample_whim, foreground=True)
+    sample.set_defaults(adapter_command=_sample_choice, foreground=True)
 
 
-def _runner_path():
-    return Path(os.environ.get("PLAYER_BOT_SLIME_RUNNER", ROOT.parent / "slime-player")).expanduser().resolve()
+def _game_checkout(explicit=None):
+    return Path(explicit or os.environ.get("PLAYER_BOT_SLIME_GAME", ROOT.parent / "slimepocalypse")).expanduser().resolve()
+
+
+def _trainer(game):
+    return game / "tools" / "run_player_bot.py"
 
 
 def live_available():
-    runner = _runner_path()
-    return (runner / "player.py").is_file() and (runner / "integrations/slimepocalypse/player_bot.py").is_file()
+    game = _game_checkout()
+    return (game / "project.godot").is_file() and _trainer(game).is_file()
 
 
 def _run_live(argv):
-    runner = _runner_path()
-    if not live_available():
-        raise RuntimeError("Live Slime commands need a compatible local runner. Set PLAYER_BOT_SLIME_RUNNER to its checkout.")
-    uv = shutil.which("uv")
-    if not uv:
-        raise RuntimeError("Live Slime commands need uv on PATH.")
-    env = {**os.environ, "PLAYER_BOT_ROOT": str(ROOT), "PLAYER_BOT_PYTHON": sys.executable}
-    env.pop("VIRTUAL_ENV", None)
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--game")
+    options, remainder = parser.parse_known_args(argv[1:])
+    game = _game_checkout(options.game)
+    trainer = _trainer(game)
+    if not (game / "project.godot").is_file() or not trainer.is_file():
+        raise RuntimeError("Point --game or PLAYER_BOT_SLIME_GAME at a Slime checkout with trainer tools.")
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
     with subprocess.Popen(
-        [uv, "run", "--locked", "--project", str(runner), "python", str(runner / "player.py"), "--worker", *argv],
+        [sys.executable, str(trainer), argv[0], *remainder],
         env=env,
     ) as process:
         try:
@@ -86,26 +90,26 @@ def _import_recording(args):
     print(f"Imported {count} Slime frames to {args.out}.")
 
 
-def _train_whims(args):
-    from .whims import train_whims
+def _train_choices(args):
+    from .choices import train_choices
 
-    count = train_whims(args.outcomes, args.from_model, args.out, epochs=args.epochs, seed=args.seed)
+    count = train_choices(args.outcomes, args.from_model, args.out, epochs=args.epochs, seed=args.seed)
     print(f"Saved {args.out} from {count} measured choice outcomes.")
 
 
-def _sample_whim(args):
+def _sample_choice(args):
     from action_schema import require_same_schema
     from policy.model import checkpoint_schema
     from sessions import read_session, session_schema
 
-    from .whims import _read_checkpoint, choice_head, sample_whim
+    from .choices import _read_checkpoint, choice_head, sample_choice
 
     info, rows = read_session(args.run)
     checkpoint = _read_checkpoint(args.model)
     require_same_schema(session_schema(info), checkpoint_schema(checkpoint), args.run)
     head = choice_head(checkpoint.get("adapters", {}))
     if head is None:
-        raise ValueError(f"{args.model} has no trained Slime choice model. Use train-whims.")
+        raise ValueError(f"{args.model} has no trained Slime choice model. Use train-choices.")
     if not 0 <= args.frame < len(rows):
         raise ValueError(f"Frame must be between 0 and {len(rows) - 1}.")
-    print(json.dumps(sample_whim(head, rows[args.frame].get("menu"))))
+    print(json.dumps(sample_choice(head, rows[args.frame].get("decision"))))

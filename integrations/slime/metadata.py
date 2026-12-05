@@ -14,35 +14,36 @@ def _identifier(value):
 
 
 def _number(value):
-    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-        raise ValueError("Expected a finite, non-negative decision metadata value.")
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError("Expected a finite decision feature value.")
     return value
 
 
-def statue_metadata(menu):
-    if not isinstance(menu, dict) or menu.get("page") != "statue" or menu.get("phase") not in ("offer", "claimed"):
+def _features(values):
+    if not isinstance(values, dict):
+        raise ValueError("Expected named decision features.")
+    return {_identifier(key): _number(value) for key, value in values.items()}
+
+
+def decision_metadata(decision):
+    if not isinstance(decision, dict) or decision.get("phase") not in ("offer", "selected"):
         raise ValueError("Expected a decision offer or confirmation.")
-    if not isinstance(menu["offers"], list) or not isinstance(menu["active_ids"], list):
-        raise ValueError("Expected lists of offered and active choices.")
+    if not isinstance(decision["offers"], list):
+        raise ValueError("Expected a list of choices.")
     offers = []
-    for offer in menu["offers"]:
-        if not isinstance(offer, dict) or not isinstance(offer.get("tags"), list) or type(offer.get("affordable")) is not bool:
-            raise ValueError("Expected choice tags and availability.")
+    for offer in decision["offers"]:
+        if not isinstance(offer, dict) or type(offer.get("available")) is not bool:
+            raise ValueError("Expected an option with a choice ID and availability.")
         offers.append({
             "id": _identifier(offer["id"]),
-            "slot": _identifier(offer["slot"]),
-            "tags": sorted({_identifier(tag) for tag in offer["tags"]}),
-            "affordable": offer["affordable"],
-            "replaces": _identifier(offer["replaces"]) if offer.get("replaces") else "",
+            "available": offer["available"],
+            "features": _features(offer.get("features", {})),
         })
     if len({offer["id"] for offer in offers}) != len(offers):
         raise ValueError("Expected distinct choice IDs.")
     return {
-        "page": "statue", "phase": menu["phase"],
-        "aspect": _identifier(menu["aspect"]),
-        "hp": _number(menu["hp"]), "max_hp": _number(menu["max_hp"]), "mana": _number(menu["mana"]),
-        "active_ids": [_identifier(id_) for id_ in menu["active_ids"]],
-        "cost": {"kind": _identifier(menu["cost"]["kind"]), "amount": _number(menu["cost"]["amount"])},
+        "phase": decision["phase"],
+        "features": _features(decision.get("features", {})),
         "offers": offers,
-        "chosen_id": _identifier(menu["chosen_id"]) if menu.get("chosen_id") else None,
+        "chosen_id": _identifier(decision["chosen_id"]) if decision.get("chosen_id") is not None else None,
     }

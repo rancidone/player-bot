@@ -1,46 +1,39 @@
-"""Serve sampled actions to a local Slime runner over standard input and output."""
-
-import base64
-import io
-import json
-import sys
-
-from PIL import Image
+"""Sample model actions for a runner that supplies its input bindings."""
 
 from policy.model import PolicyState, load_model
 
-from . import CAPTURE_ACTIONS, SCHEMA
-from .whims import choice_head, sample_whim
+from . import CAPTURE_ACTIONS, SCHEMA, capture_bindings
+from .choices import choice_head, sample_choice
 
 
-def serve(checkpoint, threshold):
-    model = load_model(checkpoint)
-    if model.schema.id != SCHEMA.id:
-        raise ValueError("Live Slime play needs a Slime checkpoint.")
-    if not 0 <= threshold <= 1:
-        raise ValueError("Model threshold must be between zero and one.")
-    control_names = ({label: key for key, label in CAPTURE_ACTIONS.items()} if model.schema == SCHEMA
-                     else {key: key for key in model.schema.actions})
-    state = PolicyState(model)
-    head = choice_head(model.adapter_data)
-    print(json.dumps({"controls": list(control_names.values()), "ratio": model.ratio,
-                      "choice_model": head is not None}), flush=True)
-    for line in sys.stdin:
-        request = json.loads(line)
-        if "menu" in request:
-            decision = sample_whim(head, request["menu"])
+class LivePolicy:
+    def __init__(self, checkpoint, controls, threshold=0.5):
+        model = load_model(checkpoint)
+        if model.schema.id != SCHEMA.id:
+            raise ValueError("Live Slime play needs a Slime checkpoint.")
+        if not 0 <= threshold <= 1:
+            raise ValueError("Model threshold must be between zero and one.")
+
+        if model.schema == SCHEMA:
+            bindings = {action: key for key, action in CAPTURE_ACTIONS.items() if key in controls}
         else:
-            if request.get("reset"):
-                state.reset_memory()
-            with Image.open(io.BytesIO(base64.b64decode(request["jpeg"])), formats=["JPEG"]) as frame:
-                keys, aim, probabilities = state.sample(frame, threshold=threshold)
-            decision = {"keys": [control_names[key] for key in keys], "aim": aim,
-                        "p": {control_names[key]: p for key, p in probabilities.items()}}
-        print(json.dumps(decision), flush=True)
+            bindings = {action: key for key, action in capture_bindings(controls).items()}
+            bindings.update({key: key for key in controls})  # Checkpoints created before generic IDs.
+        if not set(model.schema.actions) <= bindings.keys():
+            raise ValueError("The runner does not expose all actions in the checkpoint.")
 
+        self.bindings = bindings
+        self.ratio = model.ratio
+        self.state = PolicyState(model)
+        self.threshold = threshold
+        self.choice_head = choice_head(model.adapter_data)
 
-if __name__ == "__main__":
-    try:
-        serve(sys.argv[1], float(sys.argv[2]))
-    except (OSError, RuntimeError, ValueError) as error:
-        sys.exit(str(error))
+    def sample(self, frame, *, reset=False):
+        if reset:
+            self.state.reset_memory()
+        keys, aim, probabilities = self.state.sample(frame, threshold=self.threshold)
+        return ([self.bindings[key] for key in keys], aim,
+                {self.bindings[key]: p for key, p in probabilities.items()})
+
+    def sample_choice(self, decision):
+        return sample_choice(self.choice_head, decision)

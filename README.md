@@ -47,7 +47,7 @@ uv run --locked player.py import-slime /path/to/capture --out runs/slime-run
 
 Open `slime-run` in Studio to review the recorded movement, aim, and action labels. The game checkout owns capture and in-game replay.
 
-Use `import-slime --capture-controls` to train on the capture’s full action vocabulary. Studio’s **Play** view supports recording, live play, and benchmarking when the local Slime runner is available. The runner is discovered in a sibling `slime-player` checkout. Set `PLAYER_BOT_SLIME_RUNNER` to use another location. Run `player.py record --help` or `player.py play --help` for CLI options.
+Use `import-slime --capture-controls` to preserve the full set of inputs as generic button IDs. Studio’s **Play** view uses the trainer tools in the Slime game checkout for recording, live play, and benchmarking. Player Bot looks for a sibling `slimepocalypse` checkout by default. Set `PLAYER_BOT_SLIME_GAME` or pass `--game` to a live CLI command to use another checkout.
 
 See [the architecture and recording format](docs/architecture.md) for the data boundary and a custom training command. The Player Bot source is [MIT licensed](LICENSE). The Slime preview is included for viewing. Local recordings, checkpoints, videos, job logs, and reports are ignored by Git.
 

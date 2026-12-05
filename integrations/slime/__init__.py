@@ -1,7 +1,9 @@
 """Import local Slime viewport recordings into Player Bot's action schema."""
 
+import hashlib
 import json
 import math
+import re
 import tempfile
 from pathlib import Path
 
@@ -10,11 +12,21 @@ from PIL import Image
 from action_schema import FPS, MOVE_KEYS, ActionSchema
 from sessions import Session
 
-from .metadata import statue_metadata
+from .metadata import decision_metadata
 
 
 SCHEMA = ActionSchema("slime", (*MOVE_KEYS, "primary", "dash", "special"), MOVE_KEYS)
 CAPTURE_ACTIONS = {**dict(zip(MOVE_KEYS, MOVE_KEYS)), "fire": "primary", "dash": "dash", "ultimate": "special"}
+_BUTTON_ID = re.compile(r"button_[0-9a-f]{12}")
+
+
+def capture_bindings(controls):
+    source = ActionSchema(SCHEMA.id, controls, MOVE_KEYS)
+    return {
+        key: key if key in MOVE_KEYS or _BUTTON_ID.fullmatch(key)
+        else "button_" + hashlib.blake2s(key.encode(), digest_size=6).hexdigest()
+        for key in source.actions
+    }
 
 
 def import_recording(capture, output, *, capture_controls=False):
@@ -28,8 +40,8 @@ def import_recording(capture, output, *, capture_controls=False):
         raise ValueError(f"Expected a {FPS} FPS human or policy capture.")
     schema, actions = SCHEMA, CAPTURE_ACTIONS
     if capture_controls:
-        schema = ActionSchema(SCHEMA.id, manifest.get("controls"), MOVE_KEYS)
-        actions = {key: key for key in schema.actions}
+        actions = capture_bindings(manifest.get("controls"))
+        schema = ActionSchema(SCHEMA.id, tuple(actions.values()), MOVE_KEYS)
     output.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
@@ -55,12 +67,11 @@ def import_recording(capture, output, *, capture_controls=False):
                     if not isinstance(keys, list) or any(not isinstance(key, str) for key in keys):
                         raise ValueError("Expected an action list.")
                     flags = {k: row[k] for k in ("teacher", "edited", "bad", "skip") if type(row.get(k)) is bool}
-                    menu = row.get("menu")
-                    if isinstance(menu, dict) and menu.get("page") == "statue":
-                        flags["menu"] = statue_metadata(menu)
+                    if row.get("decision") is not None:
+                        flags["decision"] = decision_metadata(row["decision"])
                         flags["skip"] = True
                         flags.pop("bad", None)
-                    elif any(key not in actions for key in keys):
+                    elif "offers" in (row.get("menu") or {}) or any(key not in actions for key in keys):
                         flags["skip"] = True
                         flags.pop("bad", None)
                     with Image.open(path, formats=["JPEG"]) as picture:

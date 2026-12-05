@@ -14,64 +14,50 @@ from torch.nn import functional as F
 from policy.model import checkpoint_schema
 
 from . import SCHEMA
-from .metadata import statue_metadata
+from .metadata import decision_metadata
 
 
-WHIM_HEAD_VERSION = 2
-CATEGORY_BUCKETS = 128
+CHOICE_HEAD_VERSION = 3
+FEATURE_BUCKETS = 128
 
 
 def _options(menu):
-    available = sorted((offer for offer in menu["offers"] if offer["affordable"]), key=lambda offer: offer["id"])
-    return [*available, {"id": None}]
+    available = sorted((offer for offer in menu["offers"] if offer["available"]), key=lambda offer: offer["id"])
+    return [*available, {"id": None, "features": {}}]
 
 
 def _features(menu, offer):
-    walk_away = offer["id"] is None
-    categories = [("aspect", menu["aspect"])]
-    if not walk_away:
-        categories.extend((("slot", offer["slot"]), ("cost", menu["cost"]["kind"])))
-        categories.extend(("tag", tag) for tag in offer["tags"])
-    # A fixed, stable encoding accepts new category values without a bundled vocabulary.
-    buckets = [0.0] * CATEGORY_BUCKETS
-    for field, value in categories:
-        digest = hashlib.blake2b(f"{field}:{value}".encode(), digest_size=4).digest()
-        bucket = int.from_bytes(digest, "little") % CATEGORY_BUCKETS
-        buckets[bucket] += 1.0
-    return [
-        float(walk_away),
-        *buckets,
-        math.log1p(0 if walk_away else menu["cost"]["amount"]),
-        float(bool(offer.get("replaces"))),
-        float(offer["id"] in menu["active_ids"]),
-        menu["hp"] / max(1, menu["max_hp"]),
-        math.log1p(menu["max_hp"]),
-        math.log1p(menu["mana"]),
-        math.log1p(len(menu["active_ids"])),
-    ]
+    buckets = [0.0] * FEATURE_BUCKETS
+    for group, fields in (("context", menu["features"]), ("option", offer["features"])):
+        for field, value in sorted(fields.items()):
+            digest = hashlib.blake2b(f"{group}:{field}".encode(), digest_size=4).digest()
+            bucket = int.from_bytes(digest, "little") % FEATURE_BUCKETS
+            buckets[bucket] += value
+    return [float(offer["id"] is None), *buckets]
 
 
-class WhimHead(nn.Sequential):
+class ChoiceHead(nn.Sequential):
     """Predict the measured outcome of taking an available action."""
 
     def __init__(self):
-        input_dim = CATEGORY_BUCKETS + 8
+        input_dim = FEATURE_BUCKETS + 1
         super().__init__(nn.Linear(input_dim, 32), nn.SiLU(), nn.Linear(32, 1), nn.Flatten(0))
 
 
 def choice_head(adapter_data, *, refit_legacy=False):
-    payload = adapter_data.get(SCHEMA.id, {}).get("whim_head")
+    adapter = adapter_data.get(SCHEMA.id, {})
+    payload = adapter.get("choice_head", adapter.get("whim_head"))
     if payload is None:
         return None
     version = payload.get("version")
-    if version == 1:
+    if version in (1, 2):
         if refit_legacy:
             return None
-        raise ValueError("Refit the version 1 Slime choice model with train-whims and the original outcomes.")
-    if version != WHIM_HEAD_VERSION:
+        raise ValueError(f"Refit the version {version} choice model with train-choices and generic decision metadata.")
+    if version != CHOICE_HEAD_VERSION:
         raise ValueError(f"Unsupported Slime choice model version {version!r}.")
     with torch.random.fork_rng(devices=[]):
-        head = WhimHead()
+        head = ChoiceHead()
     head.load_state_dict(payload["weights"])
     return head.eval()
 
@@ -83,22 +69,22 @@ def _read_checkpoint(path):
     return checkpoint
 
 
-def load_whim_head(path):
+def load_choice_head(path):
     head = choice_head(_read_checkpoint(path).get("adapters", {}))
     if head is None:
-        raise ValueError(f"{path} has no trained Slime choice model. Use train-whims.")
+        raise ValueError(f"{path} has no trained Slime choice model. Use train-choices.")
     return head
 
 
 def _offer_menu(menu):
-    menu = statue_metadata(menu)
+    menu = decision_metadata(menu)
     if menu["phase"] != "offer":
         raise ValueError("Expected the observation before the choice.")
     return menu
 
 
 @torch.inference_mode()
-def sample_whim(head, menu, *, generator=None):
+def sample_choice(head, menu, *, generator=None):
     """Sample an available choice ID or None to decline."""
     menu = _offer_menu(menu)
     options = _options(menu)
@@ -123,7 +109,8 @@ def _load_outcomes(path):
                 continue
             try:
                 row = json.loads(line)
-                menu, chosen, reward = _offer_menu(row["menu"]), row["chosen_id"], row["reward"]
+                observation = row["decision"] if "decision" in row else row["menu"]
+                menu, chosen, reward = _offer_menu(observation), row["chosen_id"], row["reward"]
                 if type(reward) not in (float, int) or not math.isfinite(reward):
                     raise ValueError("Expected a finite reward.")
                 option = next((option for option in _options(menu) if option["id"] == chosen), None)
@@ -141,7 +128,7 @@ def _load_outcomes(path):
     return x, y
 
 
-def train_whims(path, parent, output, *, epochs=100, seed=0):
+def train_choices(path, parent, output, *, epochs=100, seed=0):
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
@@ -151,7 +138,7 @@ def train_whims(path, parent, output, *, epochs=100, seed=0):
     if head is None:
         with torch.random.fork_rng(devices=[]):
             torch.random.default_generator.manual_seed(seed)
-            head = WhimHead()
+            head = ChoiceHead()
     head.train()
     optimizer = torch.optim.AdamW(head.parameters(), lr=0.003)
     rng = torch.Generator().manual_seed(seed)
@@ -162,8 +149,9 @@ def train_whims(path, parent, output, *, epochs=100, seed=0):
             loss.backward()
             optimizer.step()
     adapter = checkpoint.setdefault("adapters", {}).setdefault(SCHEMA.id, {})
-    adapter["whim_head"] = {
-        "version": WHIM_HEAD_VERSION, "weights": head.state_dict(),
+    adapter.pop("whim_head", None)
+    adapter["choice_head"] = {
+        "version": CHOICE_HEAD_VERSION, "weights": head.state_dict(),
         "training": {"examples": len(features), "seed": seed, "epochs": epochs},
     }
     output.parent.mkdir(parents=True, exist_ok=True)

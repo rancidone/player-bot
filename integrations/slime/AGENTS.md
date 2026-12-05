@@ -1,4 +1,5 @@
 - Keep Slime-specific observations, actions, model heads, rewards, and training workflows in `integrations/slime/`.
 - The Slime game checkout owns the game rules, UI, and Godot hooks that expose observations and apply inputs. Use the observations exposed by Godot to make model decisions in the Slime adapter.
+- Use generic button and choice IDs with numeric features at the model boundary. Keep mappings from game rules to those features in the game checkout.
 - Sample new upgrade choices from the model's learned action distribution.
 - Document the adapter and its data format here. Keep documentation of game mechanics in the game checkout.

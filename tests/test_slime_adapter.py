@@ -2,14 +2,30 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from PIL import Image
 
-from integrations.slime import SCHEMA, import_recording
+from action_schema import ActionSchema
+from integrations.slime import SCHEMA, capture_bindings, import_recording
+from integrations.slime.runtime import LivePolicy
 from sessions import read_session, session_schema
 
 
 class SlimeAdapterTests(unittest.TestCase):
+    def test_live_policy_translates_generic_actions_back_to_runner_bindings(self):
+        controls = (*SCHEMA.movement, "example_input")
+        bindings = capture_bindings(controls)
+        schema = ActionSchema(SCHEMA.id, tuple(bindings.values()), SCHEMA.movement)
+        model = SimpleNamespace(schema=schema, ratio=1.5, adapter_data={})
+        action = bindings["example_input"]
+        with patch("integrations.slime.runtime.load_model", return_value=model), \
+             patch("integrations.slime.runtime.PolicyState") as state:
+            state.return_value.sample.return_value = ([action], [0.3, 0.5], {action: 0.75})
+            self.assertEqual(LivePolicy("unused.pt", controls).sample(None),
+                             (["example_input"], [0.3, 0.5], {"example_input": 0.75}))
+
     def test_import_keeps_only_public_labels_and_review_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -47,8 +63,10 @@ class SlimeAdapterTests(unittest.TestCase):
             full = root / "full"
             self.assertEqual(import_recording(capture, full, capture_controls=True), 2)
             info, rows = read_session(full)
-            self.assertEqual(session_schema(info).actions, (*SCHEMA.movement, "fire", "dash", "unsupported"))
-            self.assertEqual(rows[1]["keys"], ["dash", "unsupported"])
+            bindings = capture_bindings([*SCHEMA.movement, "fire", "dash", "unsupported"])
+            self.assertEqual(session_schema(info).actions, tuple(bindings.values()))
+            self.assertEqual(rows[1]["keys"], sorted((bindings["dash"], bindings["unsupported"])))
+            self.assertTrue(all(key.startswith("button_") for key in rows[1]["keys"]))
             self.assertNotIn("skip", rows[1])
 
             samples.write_text(json.dumps(row) + "\n" + json.dumps({**other, "aim": [0.4, 2]}) + "\n")
