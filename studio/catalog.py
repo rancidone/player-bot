@@ -126,6 +126,7 @@ def list_models():
             "parent": None,
             "sessions": [],
             "size": None,
+            "vision_resolution": None,
             "width": None,
             "gru_dim": 0,
             "pixel_only": False,
@@ -140,6 +141,7 @@ def list_models():
             meta["parent"] = state.get("parent")
             meta["sessions"] = state.get("sessions") or []
             meta["size"] = state.get("size")
+            meta["vision_resolution"] = state.get("vision_resolution")
             meta["width"] = state.get("width")
             meta["gru_dim"] = int(state.get("gru_dim", 0))
             meta["pixel_only"] = state.get("hud_keys") == []

@@ -199,11 +199,15 @@ function onTrainFromChange() {
 
 // Blank Steps / Learn rate fields use the server's defaults; show which apply.
 function showTrainDefaults() {
-  document.getElementById('trainUseRuns').style.display =
-    document.getElementById('trainFrom').value ? '' : 'none';
+  const from = document.getElementById('trainFrom').value;
+  document.getElementById('trainUseRuns').style.display = from ? '' : 'none';
+  const vision = document.getElementById('trainVisionResolution');
+  const model = STATE?.models.find(entry => entry.path === from);
+  if (model) vision.value = model.vision_resolution || model.size?.join('x') || '240x160';
+  vision.disabled = Boolean(from);
   const defaults = STATE?.train_defaults;
   if (!defaults) return;
-  const { steps, lr } = document.getElementById('trainFrom').value ? defaults.tune : defaults.fresh;
+  const { steps, lr } = from ? defaults.tune : defaults.fresh;
   document.getElementById('trainSteps').placeholder = `${steps} (default)`;
   document.getElementById('trainLr').placeholder = `${lr} (default)`;
 }
@@ -217,7 +221,8 @@ function modelTrainingDetails(model) {
   title.textContent = 'Training details';
   details.append(title);
   const architecture = [
-    model.size?.join(' × '), model.width, model.gru_dim ? `GRU ${model.gru_dim}` : '',
+    model.size?.join(' × '), model.vision_resolution === '480x320-fine' ? '30 × 20 aim grid' : '',
+    model.width, model.gru_dim ? `GRU ${model.gru_dim}` : '',
     // memory holds frame offsets (e.g. [1, 0] = this frame and the one before).
     model.memory ? `lookback ${model.memory.length} frames (offsets ${model.memory.join(', ')})` : '',
   ].filter(Boolean);

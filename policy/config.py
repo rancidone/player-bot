@@ -1,11 +1,19 @@
 """Shared constants, device selection, and config helpers for behavioral cloning."""
 
 from pathlib import Path
-import torch
 
 from action_schema import SEE_CLASSES as SEE_CLASSES
 
 SIZE = (240, 160)
+LARGE_SIZE = (480, 320)
+VISION_STRIDE = 16
+# Input dimensions and the dimensions used to build the final feature grid.
+VISION_RESOLUTIONS = {
+    "240x160": (SIZE, SIZE),
+    "480x320": (LARGE_SIZE, SIZE),
+    "480x320-fine": (LARGE_SIZE, LARGE_SIZE),
+}
+DEFAULT_VISION_RESOLUTION = "240x160"
 # Checkpoints trained on labels from targets() (the response to each picture).
 LABELS = "response"
 # Default lookback for the frame stacks datasets and History build.
@@ -23,7 +31,7 @@ STILL = 4
 # Movement cross-entropy's weight relative to the mean loss of the other keys.
 MOVE_WEIGHT = 1.0
 AIM_KEY_DIM = 32
-# Width of the soft aim target, in grid cells (one cell is 1/15 x 1/10 of the picture).
+# Width of the soft aim target in cells of the standard 15 x 10 grid.
 AIM_SIGMA = 0.6
 # Frames each GRU clip replays from its stored state before the loss starts.
 BURN_IN = 8
@@ -79,6 +87,8 @@ def train_defaults(continuing):
 
 
 def best_device():
+    import torch
+
     if torch.backends.mps.is_available():
         return torch.device("mps")
     if torch.cuda.is_available():

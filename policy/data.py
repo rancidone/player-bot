@@ -11,7 +11,7 @@ from torch.utils.data import Dataset
 
 from curation import training_bookmarks
 from action_schema import DEFAULT_HUD, FPS, HUD_KEYS
-from policy.config import BURN_IN, CLIP_STRIDE, MEMORY, PROGRESS_SECONDS, SEE_CLASSES, SIZE
+from policy.config import BURN_IN, CLIP_STRIDE, MEMORY, PROGRESS_SECONDS, SEE_CLASSES, SIZE, VISION_STRIDE
 from sessions import (
     bookmark_frame_tags, practice_bookmarks, session_schema,
     read_session, targets,
@@ -64,12 +64,12 @@ def encode_hud(raw_hud, hud_dim=len(HUD_KEYS)):
 
 def see_grid(size=SIZE):
     """The vision layers' grid (rows, columns): one cell per 16 x 16 input pixels."""
-    return size[1] // 16, size[0] // 16
+    return size[1] // VISION_STRIDE, size[0] // VISION_STRIDE
 
 
-def empty_detection_targets(rows, size=SIZE):
+def empty_detection_targets(rows, size=SIZE, *, grid=None):
     """Old batch formats include detection slots. Human demonstrations have no object labels."""
-    gh, gw = see_grid(size)
+    gh, gw = grid if grid is not None else see_grid(size)
     return (torch.zeros(len(rows), len(SEE_CLASSES), gh, gw, dtype=torch.bool),
             torch.zeros(len(rows), dtype=torch.bool))
 
@@ -137,6 +137,7 @@ class Examples(Dataset):
         progress_weight=0,
         all_practice=False,
         segment=None,
+        grid=None,
     ):
         self.path = Path(directory)
         self.size = tuple(size)
@@ -154,7 +155,7 @@ class Examples(Dataset):
         self.bookmarks = bookmarks
         self.tags = bookmark_frame_tags(self.bookmarks, len(self.rows))
         practice = practice_rows(self.bookmarks, len(self.rows), focus_tag) if focus_tag or all_practice else set()
-        self.sees, self.logged = empty_detection_targets(self.rows, self.size)
+        self.sees, self.logged = empty_detection_targets(self.rows, self.size, grid=grid)
         is_policy = info.get("source") == "policy"
         progress = progress_rows(self.rows, self.schema.progress_events) if progress_weight else set()
         if progress_weight and segment is not None:
@@ -230,6 +231,7 @@ class SequenceExamples(Dataset):
         progress_weight=0,
         all_practice=False,
         segment=None,
+        grid=None,
     ):
         self.path = Path(directory)
         self.size = tuple(size)
@@ -248,7 +250,7 @@ class SequenceExamples(Dataset):
         self.original_session = info.get("original_session", self.path.name)
         self.original_fingerprint = info.get("original_fingerprint")
         self.targets = targets(info, self.rows)
-        self.sees, self.logged = empty_detection_targets(self.rows, self.size)
+        self.sees, self.logged = empty_detection_targets(self.rows, self.size, grid=grid)
         is_policy = info.get("source") == "policy"
         n = len(self.rows)
         self.clips = []  # list of start indices

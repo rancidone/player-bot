@@ -8,10 +8,8 @@ from pathlib import Path
 
 from action_schema import ActionSchema, DEFAULT_SCHEMA, FPS as FPS, HUD_KEYS, KEYS as KEYS, require_same_schema
 
-# 3: rows may also carry application metadata ("world" and "events"),
-# available to training and scoring. Rows of
-# model-played runs may also carry "policy" (see policy_record), for review only.
-DATA_FORMAT = 3
+# 4: optional structured observations may reference layouts scoped to the recording.
+DATA_FORMAT = 4
 _bookmark_lock = threading.Lock()
 
 
@@ -186,7 +184,7 @@ class Session:
         self.path = Path(path)
         self.schema = schema
         self.path.mkdir(parents=True, exist_ok=False)
-        info = {
+        self.info = {
             **details,
             "format": DATA_FORMAT,
             "source": source,
@@ -195,11 +193,22 @@ class Session:
             "controls": list(schema.actions),
             "action_schema": schema.to_dict(),
         }
-        (self.path / "session.json").write_text(json.dumps(info, indent=2))
+        (self.path / "session.json").write_text(json.dumps(self.info, indent=2))
         self.file = (self.path / "samples.jsonl").open("x", buffering=1)
         self.rows = []
         self.count = 0
         self._dirty = False
+
+    def register_layout(self, layout_id, layout):
+        layouts = self.info.setdefault("layouts", {})
+        if layout_id in layouts:
+            if layouts[layout_id] != layout:
+                raise ValueError(f"Conflicting definitions for layout {layout_id!r}.")
+            return
+        layouts[layout_id] = layout
+        temporary = self.path / "session.json.tmp"
+        temporary.write_text(json.dumps(self.info, indent=2))
+        temporary.replace(self.path / "session.json")
 
     def append(self, image, timestamp, keys, aim, **extra):
         keys = sorted(set(keys))
@@ -283,7 +292,7 @@ def session_schema(info):
 def read_session_info(path):
     path = Path(path)
     info = json.loads((path / "session.json").read_text())
-    if info.get("format") not in (1, 2, 3):
+    if info.get("format") not in (1, 2, 3, DATA_FORMAT):
         raise ValueError(f"Unsupported session format in {path}")
     try:
         session_schema(info)
@@ -317,6 +326,17 @@ def read_session(path):
     if not rows:
         raise ValueError(f"No captured frames in {path}")
     check_actions({k for row in rows for k in row["keys"]}, session_schema(info), path)
+    if info["format"] == DATA_FORMAT:
+        layouts = info.get("layouts", {})
+        if not isinstance(layouts, dict):
+            raise ValueError(f"{path}: expected a table of layouts.")
+        for row in rows:
+            observation = row.get("observation", {})
+            if not isinstance(observation, dict):
+                raise ValueError(f"{path}: expected an observation object.")
+            layout_id = observation.get("layout_id")
+            if layout_id is not None and (not isinstance(layout_id, str) or layout_id not in layouts):
+                raise ValueError(f"{path}: missing layout {layout_id!r}.")
     return info, rows
 
 

@@ -11,12 +11,13 @@ from pathlib import Path
 from curation import training_bookmarks
 from project_settings import RUNS_DIR
 from sessions import (
-    HOLDOUT_FILE, human_label_kind, read_session, recording_fingerprint, session_schema, targets,
+    DATA_FORMAT, HOLDOUT_FILE, human_label_kind, read_session,
+    recording_fingerprint, session_schema, targets,
 )
 
 
-def human_clips(directory, *, synthetic_demo=False):
-    info, rows = read_session(directory)
+def human_clips(directory, *, synthetic_demo=False, session=None):
+    info, rows = read_session(directory) if session is None else session
     source = info.get("source")
     if synthetic_demo and source == "practice":
         yield 0, ({**info, "original_fingerprint": recording_fingerprint(directory, info, rows)}, rows, [])
@@ -40,7 +41,8 @@ def human_clips(directory, *, synthetic_demo=False):
             continue  # A recorded frame needs a subsequent human input.
         first, last = indices[0][0], indices[-1][0]
         clean = [
-            {k: row[k] for k in ("frame", "time", "keys", "aim")} for _, row in indices
+            {k: row[k] for k in ("frame", "time", "keys", "aim", "observation") if k in row}
+            for _, row in indices
         ]
         for row in clean:
             if corrected:
@@ -59,11 +61,15 @@ def human_clips(directory, *, synthetic_demo=False):
             if b["start"] <= last and b["end"] >= first
         ]
         parent = info.get("original_session", Path(directory).name)
+        layouts = info.get("layouts", {})
+        references = {row["observation"]["layout_id"] for row in clean
+                      if row.get("observation", {}).get("layout_id") is not None}
         yield (
             first,
             (
                 {
-                    "format": 1,
+                    "format": DATA_FORMAT if any("observation" in row for row in clean) else 1,
+                    **({"layouts": {key: layouts[key] for key in sorted(references)}} if references else {}),
                     "source": source,
                     "action_schema": session_schema(info).to_dict(),
                     "original_session": parent,
@@ -105,7 +111,19 @@ def export(runs, split, output):
             ) not in ("human", "policy"):
                 continue
             role = assigned.get(name, "unassigned")
-            for start, (info, rows, bookmarks) in human_clips(directory):
+            source_info, source_rows = read_session(directory)
+            decisions = [
+                {"time": row["time"], "frame": index, "decision": row["decision"],
+                 "teacher": row.get("teacher", source_info["source"] == "human")}
+                for index, row in enumerate(source_rows) if "decision" in row
+            ]
+            if decisions:
+                decision_dir = root / role / "decisions"
+                decision_dir.mkdir(parents=True, exist_ok=True)
+                (decision_dir / f"{name}.jsonl").write_text(
+                    "".join(json.dumps(row) + "\n" for row in decisions)
+                )
+            for start, (info, rows, bookmarks) in human_clips(directory, session=(source_info, source_rows)):
                 rel = Path(role) / f"{name}-{start:06d}"
                 dest = root / rel
                 dest.mkdir(parents=True)

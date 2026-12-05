@@ -30,6 +30,8 @@ An adapter in another language can write the same JSON directly. Place the schem
 
 Timestamps are elapsed seconds in increasing order. Aim is in viewport coordinates from zero to one with the origin at the top left. For an integration without a pointer, write `[0.5, 0.5]` and use `--aim-weight 0` to exclude aim from the training objective and checkpoint selection. Human recordings log the input active at capture time. Training pairs a picture with the next human sample’s input. Generated lessons and direct edits carry their own frame’s response. Cleaning puts corrected spans in separate clips so a correction can train on its own image without supplying a label to the preceding recorded frame. Optional logged events can help find spans to review. A bookmark marked for practice is eligible for extra sampling. Analysis bookmarks support inspection and validation breakdowns.
 
+Recording format 4 supports optional `observation` objects on frame rows. If an observation has a `layout_id`, it references an entry in the manifest's `layouts` table. Exported clips carry their referenced layouts. Exports also preserve structured decisions in a per-source JSON Lines file under the split's `decisions/` directory.
+
 ## Train and inspect
 
 Create three independent recordings with the same schema, then select their roles in Studio or run the equivalent command from the checkout. A starting checkpoint or a model used to render replay predictions must match that schema.
@@ -43,6 +45,8 @@ uv run --locked player.py replay runs/demo-test \
 ```
 
 Use `--synthetic-demo` for generated lesson recordings. Key F1 measures agreement with the demonstration on pressed actions. Movement F1 covers the directional group when it exists, and aim error measures distance between predicted and demonstrated aim in viewport units. These are offline metrics measured on recorded frames. A live integration would also need to evaluate whether its own actions lead it into states it was trained to handle.
+
+For a new model, choose **Vision resolution** in Studio or pass `--vision-resolution` to the CLI. The default `240x160` and the larger `480x320` input both use a 15 × 10 aim grid. `480x320-fine` keeps a 30 × 20 aim grid. Continuing from a checkpoint uses its saved resolution.
 
 The built-in [lesson adapters](../integrations/lesson.py) show two integrations using the same recording API. The targets lesson uses four movement controls and a select action. The panel lesson uses confirm and cancel with pointer aim. External adapters can own their capture and runtime in a separate checkout. Recordings and checkpoints used in Studio should come from a source you trust.
 

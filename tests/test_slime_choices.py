@@ -8,7 +8,7 @@ from pathlib import Path
 from PIL import Image
 import torch
 
-from clean_data import human_clips
+from clean_data import export, human_clips
 from integrations.slime import SCHEMA, import_recording
 from integrations.slime.choices import load_choice_head, sample_choice, train_choices
 from player import main
@@ -30,6 +30,57 @@ def offer_menu():
 
 
 class SlimeChoiceTests(unittest.TestCase):
+    def test_version_four_import_and_clip_export_keep_layout_and_menu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            capture = root / "capture"
+            capture.mkdir()
+            (capture / "session.json").write_text(json.dumps({"format": 4, "source": "human", "fps": 12}))
+            Image.new("RGB", (48, 32)).save(capture / "frame.jpg")
+            graph = {
+                "rooms": [{"id": 0, "kind": 1, "bounds": [0, 0, .4, 1]},
+                          {"id": 1, "kind": 2, "bounds": [.6, 0, .4, 1]}],
+                "corridors": [{"id": 0, "from": 0, "to": 1, "bounds": [.4, .4, .2, .1]}],
+                "gates": [],
+            }
+            observation = {
+                "features": {"ability_1": 1}, "layout_id": "layout_1", "corridor_id": 0,
+                "position": [.5, .45], "rooms": [{"id": 0, "state": 1}, {"id": 1, "state": 0}],
+                "closed_gates": [],
+            }
+            offer = {
+                "kind": "fixture_menu", "phase": "offer", "features": {"resource": 10},
+                "offers": [{"id": "visible option", "available": True, "features": {"cost": 4}}],
+            }
+            rows = [{"frame": "frame.jpg", "time": i / 12, "aim": [.5, .5],
+                     "keys": ["move_right"], "observation": observation} for i in range(6)]
+            rows[0]["layout"] = graph
+            rows[2]["decision_features"] = offer
+            rows[3]["decision_features"] = {**offer, "phase": "selected", "chosen_id": "visible option"}
+            (capture / "samples.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+            runs = root / "runs"
+            run = runs / "imported"
+            import_recording(capture, run)
+            info, imported = read_session(run)
+            self.assertEqual(info["format"], 4)
+            self.assertEqual(info["layouts"], {"layout_1": graph})
+            self.assertEqual(imported[4]["observation"], observation)
+            decision = imported[3]["decision"]
+            self.assertEqual(decision["kind"], "fixture_menu")
+            self.assertEqual(decision["chosen_id"], decision["offers"][0]["id"])
+            self.assertNotIn("visible option", (run / "samples.jsonl").read_text())
+            split = root / "split.json"
+            split.write_text(json.dumps({"train": [run.name], "valid": [], "test": []}))
+            out = root / "export"
+            clips = export(runs, split, out)
+            second = next(clip for clip in clips if clip["first"] == 4)
+            clip_info, clip_rows = read_session(out / second["path"])
+            self.assertEqual(clip_info["layouts"], {"layout_1": graph})
+            self.assertEqual(clip_rows[0]["observation"], observation)
+            saved = [json.loads(line) for line in (out / "train/decisions/imported.jsonl").read_text().splitlines()]
+            self.assertEqual([row["decision"]["phase"] for row in saved], ["offer", "selected"])
+            self.assertEqual(saved[1]["decision"], decision)
+
     def test_import_retains_only_decision_metadata_and_breaks_imitation_clips(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

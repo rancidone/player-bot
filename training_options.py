@@ -2,6 +2,8 @@
 
 import argparse
 
+from policy.config import VISION_RESOLUTIONS
+
 
 def positive(value):
     number = int(value)
@@ -22,6 +24,8 @@ _OPTIONS = {
                    help="visual lookback window (default: 2f)"),
     "width": dict(choices=("small", "medium", "large"), default="medium",
                   help="vision backbone width for new models"),
+    "vision_resolution": dict(choices=tuple(VISION_RESOLUTIONS),
+                              help="input and aim-grid resolution for new models (default: 240x160)"),
     "gru_dim": dict(type=int, default=128, help="GRU memory size (0 disables GRU, default: 128)"),
     "seq_len": dict(type=positive, default=16, help="recurrent training clip length (default: 16)"),
     "lr": dict(type=float, help="learning rate (default: 0.0015, or 0.0005 with --from-model)"),

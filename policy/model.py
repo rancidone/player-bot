@@ -9,11 +9,15 @@ from policy.config import (
     AIM_KEY_DIM,
     AIM_SHARED_GRAD,
     AIM_SIGMA,
+    DEFAULT_VISION_RESOLUTION,
     FORMAT,
+    LARGE_SIZE,
     MEMORY_PRESETS,
     SEE_CLASSES,
     SIZE,
     STILL,
+    VISION_RESOLUTIONS,
+    VISION_STRIDE,
     WIDTH_PRESETS,
     best_device,
 )
@@ -45,15 +49,19 @@ class SpatialSoftmax(nn.Module):
 class Player(nn.Module):
     """CoordConv + Spatial Softmax (with sharp logit head) + Max/Mean Pool + HUD + GRU.
 
-    Movement is one of 9 directions. Aim is a heatmap over the 15 x 10 vision grid
+    Movement is one of 9 directions. Aim is a heatmap over the vision grid
     (the GRU state picks among visible features, plus an offset inside the chosen
     cell): a single regressed point would average between two good targets, while
     a heatmap keeps both and aims at the likelier one.
     """
 
-    def __init__(self, hud_dim=len(HUD_KEYS), memory=MEMORY_PRESETS["2f"], width="medium", gru_dim=128, *, schema=DEFAULT_SCHEMA):
+    def __init__(self, hud_dim=len(HUD_KEYS), memory=MEMORY_PRESETS["2f"], width="medium", gru_dim=128, *,
+                 schema=DEFAULT_SCHEMA, vision_resolution=DEFAULT_VISION_RESOLUTION):
         super().__init__()
-        self.size = SIZE
+        if vision_resolution not in VISION_RESOLUTIONS:
+            raise ValueError(f"Unknown vision resolution {vision_resolution!r}.")
+        self.vision_resolution = vision_resolution
+        self.size, (w, h) = VISION_RESOLUTIONS[vision_resolution]
         self.schema = schema
         self.move_columns = schema.movement_columns
         self.hud_dim = hud_dim
@@ -61,8 +69,7 @@ class Player(nn.Module):
         self.width = width
         self.gru_dim = int(gru_dim)
         c1, c2 = WIDTH_PRESETS[width]
-        w, h = SIZE
-        self.grid = (h // 16, w // 16)
+        self.grid = (h // VISION_STRIDE, w // VISION_STRIDE)
         ys = torch.linspace(-1.0, 1.0, h)
         xs = torch.linspace(-1.0, 1.0, w)
         grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
@@ -126,8 +133,8 @@ class Player(nn.Module):
             maps = self.vision(torch.cat([frames, coords.expand(frames.shape[0], -1, -1, -1)], dim=1))
         else:
             height, width = frames.shape[-2:]
-            if (width, height) != (2 * SIZE[0], 2 * SIZE[1]):
-                raise ValueError("Expected the standard input size or twice its dimensions.")
+            if (width, height) != LARGE_SIZE:
+                raise ValueError(f"Unsupported input dimensions {(width, height)}.")
             coords = F.interpolate(coords, size=(height, width), mode="bilinear", align_corners=True)
             inputs = torch.cat([frames, coords.expand(frames.shape[0], -1, -1, -1)], dim=1)
             # See the native pixels with the first filters, then match the existing
@@ -254,7 +261,9 @@ def heatmap_aim_loss(logits, offsets, target, grid):
     xs = torch.arange(gw, device=target.device, dtype=target.dtype) + 0.5
     ys = torch.arange(gh, device=target.device, dtype=target.dtype) + 0.5
     d2 = (xs[None, None, :] - gx[:, None, None]) ** 2 + (ys[None, :, None] - gy[:, None, None]) ** 2
-    soft = torch.softmax(-d2.flatten(1) / (2 * AIM_SIGMA ** 2), dim=-1)
+    # Keep the target width in viewport coordinates when refining the grid.
+    sigma = AIM_SIGMA * gw / (SIZE[0] // VISION_STRIDE)
+    soft = torch.softmax(-d2.flatten(1) / (2 * sigma ** 2), dim=-1)
     ce = -(soft * F.log_softmax(logits.float(), dim=-1)).sum(dim=-1).mean()
     cx, cy = gx.floor(), gy.floor()
     cell = (cy * gw + cx).long()
@@ -382,16 +391,18 @@ def load_model(path):
         schema = checkpoint_schema(state)
     except ValueError as error:
         raise ValueError(f"{path}: {error}") from error
+    size = tuple(state.get("size", SIZE))
+    resolution = state.get("vision_resolution", f"{size[0]}x{size[1]}" if len(size) == 2 else None)
+    if resolution not in VISION_RESOLUTIONS or VISION_RESOLUTIONS[resolution][0] != size:
+        raise ValueError(f"Unsupported vision resolution {resolution!r} for input size {size} in {path}.")
     model = Player(
         hud_dim=len(state["hud_keys"]),
         memory=tuple(state["memory"]),
         width=state["width"],
         gru_dim=int(state["gru_dim"]),
         schema=schema,
+        vision_resolution=resolution,
     )
-    model.size = tuple(state.get("size", SIZE))
-    if model.size not in (SIZE, (2 * SIZE[0], 2 * SIZE[1])):
-        raise ValueError(f"Unsupported input size {model.size} in {path}.")
     # Every weight must match exactly. A loose load leaves unmatched layers at their
     # random starting values and the model plays badly without saying why.
     result = model.load_state_dict(state["weights"], strict=False)

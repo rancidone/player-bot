@@ -650,6 +650,7 @@ async function startTrain() {
   const runs = runsWithRole('train');
   const valid = runsWithRole('valid');
   const test = runsWithRole('test');
+  const vision = document.getElementById('trainVisionResolution');
   try {
     await api('/api/jobs/train', {
       runs, valid, test,
@@ -663,6 +664,7 @@ async function startTrain() {
       coach_weight: optionalNumber('trainCoachWeight'),
       memory: document.getElementById('trainMemory').value,
       width: document.getElementById('trainWidth').value,
+      vision_resolution: vision.disabled ? null : vision.value,
       gru_dim: Number(document.getElementById('trainGru').value),
       seq_len: optionalNumber('trainSeqLen'),
       lr: Number(document.getElementById('trainLr').value) || null,

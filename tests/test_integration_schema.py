@@ -98,6 +98,33 @@ class IntegrationSchemaTests(unittest.TestCase):
     def test_legacy_checkpoint_keeps_the_default_schema(self):
         self.assertEqual(load_model(self.legacy_checkpoint()).schema, DEFAULT_SCHEMA)
 
+    def test_legacy_480x320_checkpoint_keeps_the_coarse_grid(self):
+        checkpoint = self.legacy_checkpoint()
+        state = torch.load(checkpoint, weights_only=True)
+        state["size"] = [480, 320]
+        torch.save(state, checkpoint)
+        model = load_model(checkpoint)
+        self.assertEqual(model.size, (480, 320))
+        self.assertEqual(model.grid, (10, 15))
+        self.assertEqual(PolicyState(model).history.size, (480, 320))
+
+    def test_fine_grid_survives_training_and_checkpoint_reload(self):
+        teaching = self.record("train", PANEL, 30)
+        validation = self.record("validation", PANEL, 45)
+        output = self.root / "fine-grid.pt"
+        train([teaching], validation, output, epochs=1, steps_per_epoch=1, width="small",
+              gru_dim=16, vision_resolution="480x320-fine")
+        model = load_model(output)
+        self.assertEqual(model.size, (480, 320))
+        self.assertEqual(model.grid, (20, 30))
+        policy = PolicyState(model)
+        with torch.inference_mode():
+            frames, _ = policy._inputs(Image.new("RGB", model.size), None)
+            logits = model._run(frames, decode=False)["aim_logits"]
+        self.assertEqual(logits.shape, (1, 600))
+        _, aim, _ = policy.sample(Image.new("RGB", model.size))
+        self.assertTrue(all(0 <= value <= 1 for value in aim))
+
     def legacy_checkpoint(self):
         model = Player(width="small", gru_dim=0)
         path = self.root / "legacy.pt"

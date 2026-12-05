@@ -12,7 +12,7 @@ from PIL import Image
 from action_schema import FPS, MOVE_KEYS, ActionSchema
 from sessions import Session
 
-from .metadata import decision_metadata
+from .metadata import capture_decision, decision_metadata, layout_metadata, observation_metadata
 
 
 SCHEMA = ActionSchema("slime", (*MOVE_KEYS, "primary", "dash", "special"), MOVE_KEYS)
@@ -48,6 +48,7 @@ def import_recording(capture, output, *, capture_controls=False):
         staged = Path(temp) / "run"
         previous = -1.0
         with (capture / "samples.jsonl").open() as samples, Session(staged, source, schema=schema) as run:
+            layouts = manifest.get("layouts", {})
             for index, line in enumerate(samples, 1):
                 try:
                     row = json.loads(line)
@@ -67,8 +68,20 @@ def import_recording(capture, output, *, capture_controls=False):
                     if not isinstance(keys, list) or any(not isinstance(key, str) for key in keys):
                         raise ValueError("Expected an action list.")
                     flags = {k: row[k] for k in ("teacher", "edited", "bad", "skip") if type(row.get(k)) is bool}
+                    if row.get("observation") is not None:
+                        observed = observation_metadata(row["observation"])
+                        if layout_id := observed.get("layout_id"):
+                            definition = row.get("layout", layouts.get(layout_id))
+                            if definition is not None:
+                                run.register_layout(layout_id, layout_metadata(definition))
+                            if layout_id not in run.info.get("layouts", {}):
+                                raise ValueError(f"Missing layout {layout_id!r}.")
+                        flags["observation"] = observed
                     if row.get("decision") is not None:
                         flags["decision"] = decision_metadata(row["decision"])
+                    elif row.get("decision_features") is not None:
+                        flags["decision"] = capture_decision(row["decision_features"])
+                    if "decision" in flags:
                         flags["skip"] = True
                         flags.pop("bad", None)
                     elif "offers" in (row.get("menu") or {}) or any(key not in actions for key in keys):

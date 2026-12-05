@@ -16,6 +16,7 @@ from clean_data import human_clips
 from policy.config import (
     AIM_SHARED_GRAD,
     CLIP_STRIDE,
+    DEFAULT_VISION_RESOLUTION,
     train_defaults,
     FORMAT,
     LABELS,
@@ -45,12 +46,14 @@ from training_events import encode_training_event
 from sessions import read_session, recording_fingerprint, recording_schema, session_schema
 
 
-def _init_model(start, output, memory_preset, width, gru_dim, schema):
+def _init_model(start, output, memory_preset, width, gru_dim, schema, vision_resolution):
     revision = 1
     training_history = []
     if start:
         model = load_model(start)
         require_same_schema(model.schema, schema, start)
+        if vision_resolution is not None and vision_resolution != model.vision_resolution:
+            raise ValueError(f"The starting checkpoint uses {model.vision_resolution} vision resolution.")
         return model, model.memory, model.width, model.gru_dim, model.revision + 1, list(model.training_history)
     memory = MEMORY_PRESETS.get(memory_preset, MEMORY_PRESETS["2f"])
     if output.exists():
@@ -59,7 +62,8 @@ def _init_model(start, output, memory_preset, width, gru_dim, schema):
             revision = int(prev.get("revision", 1)) + 1
         except Exception:
             revision = 2
-    model = Player(hud_dim=0, memory=memory, width=width, gru_dim=gru_dim, schema=schema)
+    model = Player(hud_dim=0, memory=memory, width=width, gru_dim=gru_dim, schema=schema,
+                   vision_resolution=vision_resolution or DEFAULT_VISION_RESOLUTION)
     return model, memory, width, gru_dim, revision, training_history
 
 
@@ -146,7 +150,8 @@ def _check_evaluation_lineage(history, validation, test):
 
 
 def _build_datasets(paths, validation, test, *, schema, memory, use_seq, seq_len, coach_weight, augment, focus_tag,
-                    gru_dim, device, progress_weight, all_practice=False, steps_per_epoch=None, synthetic_demo=False, focus_share=None, size=SIZE):
+                    gru_dim, device, progress_weight, all_practice=False, steps_per_epoch=None,
+                    synthetic_demo=False, focus_share=None, size=SIZE, grid=None):
     def segments(selected):
         for path in selected:
             clips = human_clips(path, synthetic_demo=synthetic_demo)
@@ -157,7 +162,7 @@ def _build_datasets(paths, validation, test, *, schema, memory, use_seq, seq_len
     if use_seq:
         datasets = [
             SequenceExamples(
-                p, segment=segment, size=size, memory=memory, seq_len=seq_len, include_bad=False,
+                p, segment=segment, size=size, grid=grid, memory=memory, seq_len=seq_len, include_bad=False,
                 coach_weight=coach_weight, augment=augment, focus_tag=focus_tag, gru_dim=gru_dim,
                 progress_weight=progress_weight, all_practice=all_practice,
             )
@@ -175,7 +180,7 @@ def _build_datasets(paths, validation, test, *, schema, memory, use_seq, seq_len
     else:
         datasets = [
             Examples(
-                p, segment=segment, size=size, memory=memory, include_bad=False,
+                p, segment=segment, size=size, grid=grid, memory=memory, include_bad=False,
                 coach_weight=coach_weight, augment=augment, focus_tag=focus_tag,
                 progress_weight=progress_weight, all_practice=all_practice,
             )
@@ -206,7 +211,7 @@ def _build_datasets(paths, validation, test, *, schema, memory, use_seq, seq_len
         sampler = WeightedRandomSampler(weights, examples_per_epoch, replacement=True)
     loader = DataLoader(combined, batch_size=batch_size, sampler=sampler)
     def evaluation(selected):
-        return [Examples(p, segment=seg, size=size, memory=memory) for p, seg in segments(selected)]
+        return [Examples(p, segment=seg, size=size, grid=grid, memory=memory) for p, seg in segments(selected)]
 
     held_out, test_sets = evaluation(validation), evaluation(test)
     if not held_out or (test and not test_sets):
@@ -427,6 +432,7 @@ def train(
     synthetic_demo=False,
     focus_share=None,
     structured_metrics=False,
+    vision_resolution=None,
 ):
     """Train for `steps` optimizer steps (rounded to whole epochs), or exactly `epochs` if given.
 
@@ -482,7 +488,7 @@ def train(
     if device.type == "cpu":
         torch.set_num_threads(min(4, torch.get_num_threads()))
     model, memory, width, gru_dim, revision, training_history = _init_model(
-        start, output, memory_preset, width, gru_dim, schema
+        start, output, memory_preset, width, gru_dim, schema, vision_resolution
     )
     model.pixels_only = True
     model.to(device)
@@ -499,7 +505,8 @@ def train(
         paths, validation, test,
         schema=schema, memory=memory, use_seq=use_seq, seq_len=seq_len, coach_weight=coach_weight,
         augment=augment, focus_tag=focus_tag, gru_dim=gru_dim, device=device,
-        progress_weight=progress_weight, all_practice=all_practice, steps_per_epoch=steps_per_epoch, synthetic_demo=synthetic_demo, focus_share=focus_share, size=model.size,
+        progress_weight=progress_weight, all_practice=all_practice, steps_per_epoch=steps_per_epoch,
+        synthetic_demo=synthetic_demo, focus_share=focus_share, size=model.size, grid=model.grid,
     )
     training_recordings, training_fingerprints = _recording_ids(datasets)
     validation_recordings, validation_fingerprints = _recording_ids(held_out)
@@ -546,9 +553,12 @@ def train(
             text = encode_training_event(kind, text, **fields)
         print(text, flush=True)
 
+    input_w, input_h = model.size
+    grid_h, grid_w = model.grid
     metric_event(
         "plan",
-        f"Training on {device.type} | {width} | {recall_desc} | lookback {lookback} "
+        f"Training on {device.type} | {width} | {input_w}×{input_h} input, {grid_w}×{grid_h} aim grid "
+        f"| {recall_desc} | lookback {lookback} "
         f"| lr={lr:g} | {len(loader)} steps per epoch, {len(loader) * epochs} in all "
         f"({epochs} epochs{f' for a {steps}-step budget' if steps else ''})",
         epochs=epochs, steps_per_epoch=len(loader), gru_dim=gru_dim, action_schema=schema.to_dict(),
@@ -724,6 +734,7 @@ def train(
             "action_schema": schema.to_dict(),
             "revision": revision,
             "size": list(model.size),
+            "vision_resolution": model.vision_resolution,
             "keys": list(schema.actions),
             "pixels_only": True,
             "hud_keys": list(HUD_KEYS) if model.hud_dim else [],
