@@ -467,7 +467,7 @@ let LAST_CATALOG_SIG = '';
 function applyCatalog(data) {
   STATE = { ...(STATE || {}), ...data };
   initRoles(data.runs);
-  const sig = JSON.stringify({ r: data.runs, m: data.models });
+  const sig = JSON.stringify({ r: data.runs, m: data.models, l: data.live_integrations });
   const trainOut = document.getElementById('trainOut');
   const fromVal = document.getElementById('trainFrom').value;
   if (!trainOut.value) {
@@ -476,6 +476,7 @@ function applyCatalog(data) {
   if (sig !== LAST_CATALOG_SIG) {
     LAST_CATALOG_SIG = sig;
     renderModels();
+    renderLiveControls();
     renderRuns();
     if (RUN_DATA) renderBookmarks();
     renderTrainNote();
@@ -606,6 +607,43 @@ function showLatestJob() {
     select.value = '';
     connectEvents();
   }
+}
+
+function renderLiveControls() {
+  const integrations = STATE.live_integrations || [];
+  const available = integrations.length > 0;
+  const models = STATE.models.filter(model => integrations.includes(model.action_schema?.id));
+  document.getElementById('viewBtnPlay').hidden = !available;
+  document.getElementById('playUnavailable').hidden = available;
+  document.getElementById('recordLaunch').disabled = !available;
+  document.getElementById('playLaunch').disabled = models.length === 0;
+  document.getElementById('benchLaunch').disabled = models.length === 0;
+  const picker = document.getElementById('playModel');
+  const current = picker.value;
+  picker.replaceChildren(...models.map(model => new Option(model.name, model.path)));
+  if (models.some(model => model.path === current)) picker.value = current;
+}
+
+async function startLiveRun(action) {
+  const record = action === 'record';
+  const bench = action === 'bench';
+  const prefix = record ? 'rec' : 'play';
+  const value = suffix => document.getElementById(prefix + suffix).value;
+  const body = {
+    seconds: Number(bench ? document.getElementById('benchSeconds').value : value('Seconds')),
+    out: value('Out').trim(),
+    window: value('Window'),
+    fresh: document.getElementById(prefix + 'Fresh').checked,
+    video: document.getElementById(prefix + 'Video').checked,
+  };
+  if (record) body.mode = value('Mode');
+  else Object.assign(body, { model: value('Model'), threshold: Number(value('Thresh')) });
+  if (bench) body.episodes = Number(document.getElementById('benchEpisodes').value);
+  try {
+    await api(`/api/jobs/${action}`, body);
+    setMainView('live');
+    showLatestJob();
+  } catch (e) { toast(e.message, true); }
 }
 
 async function startTrain() {

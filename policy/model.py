@@ -149,7 +149,7 @@ class Player(nn.Module):
         return torch.cat(parts, dim=-1), maps
 
     def _aim_heatmap(self, ctx, maps):
-        """Cell logits [N, H*W], in-cell offsets [N, H*W, 2], and the decoded point [N, 2]."""
+        """Cell logits [N, H*W] and in-cell offsets [N, H*W, 2]."""
         query = self.aim_query(ctx)
         keys = self.aim_keys(maps).flatten(2)
         logits = (query.unsqueeze(1) @ keys).squeeze(1) / math.sqrt(keys.shape[1])
@@ -158,17 +158,18 @@ class Player(nn.Module):
             self.aim_offset_map(maps).flatten(2).transpose(1, 2)
             + self.aim_offset_ctx(ctx).unsqueeze(1)
         ).sigmoid()
-        best = logits.argmax(dim=-1)
-        offset = offsets.gather(1, best[:, None, None].expand(-1, 1, 2)).squeeze(1)
+        return logits, offsets
+
+    def aim_point(self, cells, offsets):
+        offset = offsets.gather(-2, cells[..., None, None].expand(*cells.shape, 1, 2)).squeeze(-2)
         gh, gw = self.grid
-        point = torch.stack(
-            [((best % gw).to(offset.dtype) + offset[:, 0]) / gw,
-             ((best // gw).to(offset.dtype) + offset[:, 1]) / gh],
+        return torch.stack(
+            [((cells % gw).to(offset.dtype) + offset[..., 0]) / gw,
+             ((cells // gw).to(offset.dtype) + offset[..., 1]) / gh],
             dim=-1,
         )
-        return logits, offsets, point
 
-    def _run(self, frames, hud=None, hidden=None, *, include_seeing=True):
+    def _run(self, frames, hud=None, hidden=None, *, include_seeing=True, decode=True):
         """Everything the heads produce. Frames are [B, T, C, H, W] or [B, C, H, W].
 
         "states" is the GRU output after each step, which for a one-layer GRU is
@@ -191,6 +192,7 @@ class Player(nn.Module):
         if self.movement is not None:
             move_logits = self.movement(feat)
             out["move_logits"] = move_logits
+        if self.movement is not None and decode:
             # Decide in two steps: move at all, then which way. Taking the single
             # likeliest class would favor standing still, the one class that isn't
             # split eight ways, even when moving somewhere is more likely overall.
@@ -205,13 +207,14 @@ class Player(nn.Module):
             keys = out["keys"].clone()
             keys[..., self.move_columns] = firm
             out["keys"] = keys
-        logits, offsets, point = self._aim_heatmap(
+        logits, offsets = self._aim_heatmap(
             scale_grad(feat.reshape(b * t, -1), AIM_SHARED_GRAD),
             scale_grad(maps, AIM_SHARED_GRAD),
         )
         out["aim_logits"] = logits.reshape(b, t, -1)
         out["aim_offsets"] = offsets.reshape(b, t, -1, 2)
-        out["aim"] = point.reshape(b, t, 2)
+        if decode:
+            out["aim"] = self.aim_point(logits.argmax(dim=-1), offsets).reshape(b, t, 2)
         if include_seeing:
             out["see_logits"] = self.sees(maps).reshape(b, t, len(SEE_CLASSES), *self.grid)
         if not seq:
@@ -272,16 +275,23 @@ class PolicyState:
 
     def __init__(self, model):
         self.model = model
-        self.history = History(size=model.size, memory=model.memory)
+        self.reset_memory()
+
+    def reset_memory(self):
+        self.history = History(size=self.model.size, memory=self.model.memory)
         self.hidden = None
         self.last = None  # (key logits, aim) from the latest picture, for proposal()
 
-    def _forward(self, frame, hud):
+    def _inputs(self, frame, hud):
         frames = self.history.push(frame)
         device = next(self.model.parameters()).device
         hud_t = encode_hud(hud, self.model.hud_dim).unsqueeze(0).to(device)
+        return frames.unsqueeze(0).to(device), hud_t
+
+    def _forward(self, frame, hud):
+        frames, hud_t = self._inputs(frame, hud)
         logits, aim, self.hidden = self.model(
-            frames.unsqueeze(0).to(device),
+            frames,
             hud=hud_t,
             hidden=self.hidden,
             return_hidden=True,
@@ -316,6 +326,28 @@ class PolicyState:
         keys, aim = _decode_action(logits, aim, threshold, self.model.schema.actions)
         values = torch.sigmoid(logits[0].float()).cpu().tolist()
         probs = {k: p for c, (k, p) in enumerate(zip(self.model.schema.actions, values)) if c not in self.model.move_columns}
+        return keys, aim, probs
+
+    @torch.inference_mode()
+    def sample(self, frame, hud=None, threshold=0.5, *, generator=None):
+        """Draw live inputs from the learned movement, button and aim distributions."""
+        frames, hud_t = self._inputs(frame, hud)
+        out = self.model._run(frames, hud_t, self.hidden, include_seeing=False, decode=False)
+        self.hidden = out["hidden"]
+        self.last = None
+        t = min(max(float(threshold), 0.01), 0.99)
+        cutoff = math.log(t / (1.0 - t))
+        button_probs = (out["keys"][0].float().cpu() - cutoff).sigmoid()
+        held = torch.bernoulli(button_probs, generator=generator).bool()
+        movement = self.model.move_columns
+        if movement:
+            move = torch.multinomial(out["move_logits"][0].float().cpu().softmax(0), 1, generator=generator).item()
+            held[list(movement)] = self.model.move_table[move].cpu()
+        aim_cell = torch.multinomial(out["aim_logits"][0].float().cpu().softmax(0), 1, generator=generator)
+        aim = self.model.aim_point(aim_cell, out["aim_offsets"].float().cpu())[0].tolist()
+        keys = [key for key, pressed in zip(self.model.schema.actions, held.tolist()) if pressed]
+        probs = {key: p for i, (key, p) in enumerate(zip(self.model.schema.actions, button_probs.tolist()))
+                 if i not in movement}
         return keys, aim, probs
 
 
@@ -378,6 +410,7 @@ def load_model(path):
             f"({'; '.join(problems)}). Train a new model."
         )
     model.pixels_only = state.get("pixels_only", False)
+    model.adapter_data = state.get("adapters", {})
     model.ratio = state["ratio"]
     model.revision = int(state.get("revision", 1))
     model.training_history = state.get("training_history") or [{

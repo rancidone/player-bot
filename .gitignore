@@ -13,6 +13,7 @@ profile/
 *.finish
 .DS_Store
 /*.local.json
+/AGENTS.override.md
 
 .ruff_cache/
 /reports/**

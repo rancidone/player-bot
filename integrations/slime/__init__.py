@@ -10,12 +10,14 @@ from PIL import Image
 from action_schema import FPS, MOVE_KEYS, ActionSchema
 from sessions import Session
 
+from .metadata import statue_metadata
+
 
 SCHEMA = ActionSchema("slime", (*MOVE_KEYS, "primary", "dash", "special"), MOVE_KEYS)
-_ACTIONS = {**dict(zip(MOVE_KEYS, MOVE_KEYS)), "fire": "primary", "dash": "dash", "ultimate": "special"}
+CAPTURE_ACTIONS = {**dict(zip(MOVE_KEYS, MOVE_KEYS)), "fire": "primary", "dash": "dash", "ultimate": "special"}
 
 
-def import_recording(capture, output):
+def import_recording(capture, output, *, capture_controls=False):
     """Write a self-contained run with viewport images and public action labels."""
     capture, output = Path(capture).resolve(), Path(output)
     if output.exists():
@@ -24,12 +26,16 @@ def import_recording(capture, output):
     source = manifest.get("source")
     if source not in ("human", "policy") or manifest.get("fps") != FPS:
         raise ValueError(f"Expected a {FPS} FPS human or policy capture.")
+    schema, actions = SCHEMA, CAPTURE_ACTIONS
+    if capture_controls:
+        schema = ActionSchema(SCHEMA.id, manifest.get("controls"), MOVE_KEYS)
+        actions = {key: key for key in schema.actions}
     output.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         staged = Path(temp) / "run"
         previous = -1.0
-        with (capture / "samples.jsonl").open() as samples, Session(staged, source, schema=SCHEMA) as run:
+        with (capture / "samples.jsonl").open() as samples, Session(staged, source, schema=schema) as run:
             for index, line in enumerate(samples, 1):
                 try:
                     row = json.loads(line)
@@ -49,13 +55,18 @@ def import_recording(capture, output):
                     if not isinstance(keys, list) or any(not isinstance(key, str) for key in keys):
                         raise ValueError("Expected an action list.")
                     flags = {k: row[k] for k in ("teacher", "edited", "bad", "skip") if type(row.get(k)) is bool}
-                    if any(key not in _ACTIONS for key in keys):
+                    menu = row.get("menu")
+                    if isinstance(menu, dict) and menu.get("page") == "statue":
+                        flags["menu"] = statue_metadata(menu)
+                        flags["skip"] = True
+                        flags.pop("bad", None)
+                    elif any(key not in actions for key in keys):
                         flags["skip"] = True
                         flags.pop("bad", None)
                     with Image.open(path, formats=["JPEG"]) as picture:
-                        run.append(picture, timestamp, [_ACTIONS[key] for key in keys if key in _ACTIONS], (x, y), **flags)
+                        run.append(picture, timestamp, [actions[key] for key in keys if key in actions], (x, y), **flags)
                     previous = timestamp
-                except (KeyError, OSError, TypeError, ValueError) as error:
+                except (KeyError, OSError, OverflowError, TypeError, ValueError) as error:
                     raise ValueError(f"Capture row {index}: {error}") from error
             count = run.count
         if not count:

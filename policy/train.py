@@ -734,6 +734,7 @@ def train(
             "ratio": ratio,
             "labels": LABELS,
             "weights": best_weights,
+            **({"adapters": model.adapter_data} if getattr(model, "adapter_data", None) else {}),
             "parent": str(start) if start else None,
             "sessions": sessions,
             "training_history": training_history,

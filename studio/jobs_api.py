@@ -3,10 +3,11 @@
 import torch
 
 from action_schema import require_same_schema
+from integrations import live_integrations
 from policy.model import checkpoint_schema
 from sessions import check_holdout, read_session_info, recording_schema
 from studio.analytics import cmd_arg
-from studio.catalog import ROOT, existing_model, existing_run, normalize_model_out
+from studio.catalog import ROOT, existing_model, existing_run, normalize_model_out, safe_name
 from training_options import training_flags
 
 
@@ -42,7 +43,53 @@ def build_train_argv(body):
     return argv
 
 
-JOB_BUILDERS = {"train": build_train_argv}
+def build_live_argv(action, body):
+    runners = live_integrations()
+    if not runners:
+        raise ValueError("Configure a local live runner first.")
+    argv = [action]
+    if action == "record":
+        mode = body.get("mode", "manual")
+        if mode not in ("manual", "single", "replay"):
+            raise ValueError("Choose a recording mode.")
+        if mode != "single":
+            argv.append(f"--{mode}")
+    else:
+        model = existing_model(body.get("model"))
+        schema = checkpoint_schema(torch.load(ROOT / model, map_location="cpu", weights_only=True))
+        if schema.id not in runners:
+            raise ValueError("Choose a checkpoint with an available live runner.")
+        threshold = float(body.get("threshold", 0.5))
+        if not 0 <= threshold <= 1:
+            raise ValueError("Threshold must be between zero and one.")
+        argv += ["--model", model, "--threshold", str(threshold)]
+    if action == "bench":
+        episodes = int(body.get("episodes", 3))
+        if not 1 <= episodes <= 20:
+            raise ValueError("Choose 1 to 20 episodes.")
+        argv += ["--episodes", str(episodes)]
+    elif name := str(body.get("out") or "").strip():
+        out = f"runs/{safe_name(name.removeprefix('runs/'))}"
+        if (ROOT / out).exists():
+            raise ValueError("Choose a new run name.")
+        argv += ["--out", out]
+    seconds = int(body.get("seconds", 60 if action == "bench" else 600))
+    if seconds < 1:
+        raise ValueError("Duration must be at least one second.")
+    window = body.get("window", "large")
+    if window not in ("fullscreen", "large", "medium", "small"):
+        raise ValueError("Choose a window size.")
+    argv += ["--seconds", str(seconds), "--window", window]
+    argv += [f"--{flag}" for flag in ("fresh", "video") if body.get(flag)]
+    return argv
+
+
+JOB_BUILDERS = {
+    "train": build_train_argv,
+    "record": lambda body: build_live_argv("record", body),
+    "play": lambda body: build_live_argv("play", body),
+    "bench": lambda body: build_live_argv("bench", body),
+}
 
 
 def finish_training(store, job_id):

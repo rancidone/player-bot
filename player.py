@@ -5,6 +5,7 @@ import signal
 import sys
 from pathlib import Path
 
+from integrations import add_commands
 from project_settings import ROOT, RUNS_DIR
 from training_options import add_training_options, positive, training_kwargs
 
@@ -17,9 +18,7 @@ def build_parser():
     lesson.add_argument("--integration", choices=("targets", "panel"), default="targets")
     lesson.add_argument("--out", type=Path, default=RUNS_DIR / "first-lesson")
 
-    slime = sub.add_parser("import-slime", help="import a local Slime recording")
-    slime.add_argument("capture", type=Path)
-    slime.add_argument("--out", type=Path, required=True)
+    add_commands(sub)
 
     watch = sub.add_parser("replay", help="export a recording with action overlays")
     watch.add_argument("run", type=Path)
@@ -53,6 +52,9 @@ def build_parser():
 
 
 def dispatch(args):
+    if (adapter_command := getattr(args, "adapter_command", None)) is not None:
+        adapter_command(args)
+        return 0
     if args.command == "ui":
         from studio.server import serve
 
@@ -104,11 +106,6 @@ def dispatch(args):
 
         train(args.runs, args.valid, args.out, args.epochs, args.from_model, test=args.test,
               synthetic_demo=args.synthetic_demo, structured_metrics=True, **training_kwargs(args))
-    elif args.command == "import-slime":
-        from integrations.slime import import_recording
-
-        count = import_recording(args.capture, args.out)
-        print(f"Imported {count} Slime frames to {args.out}.")
     elif args.command == "replay":
         from replay import replay
 
@@ -122,13 +119,17 @@ def main(argv=None, *, worker=False):
 
     # Let the worker report command errors through the same stream as progress.
     if (
-        not worker and argv and argv[0] in sub.choices and argv[0] not in {"ui", "watch", "curate", "import-slime"}
+        not worker and argv and argv[0] in sub.choices and argv[0] not in {"ui", "watch", "curate"}
+        and not sub.choices[argv[0]].get_default("foreground")
         and argv[1:] not in (["-h"], ["--help"])
     ):
         from jobs import run_cli
 
         return run_cli(argv)
 
+    if argv and (command := sub.choices.get(argv[0])) is not None:
+        if external := command.get_default("external_command"):
+            return external(argv)
     return dispatch(parser.parse_args(argv))
 
 

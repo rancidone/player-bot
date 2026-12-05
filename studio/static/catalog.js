@@ -610,6 +610,14 @@ function renderModelDetail() {
     runs.title = 'Set Train / Valid / Test to the runs this model was trained with';
     runs.onclick = () => useModelRuns(m.path);
     actions.append(cont, runs);
+    if (STATE.live_integrations?.includes(m.action_schema.id)) {
+      const play = el('button', '', 'Play & Coach');
+      play.onclick = () => {
+        document.getElementById('playModel').value = m.path;
+        setMainView('play');
+      };
+      actions.append(play);
+    }
     box.append(actions);
   }
 

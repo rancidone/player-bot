@@ -48,4 +48,4 @@ The built-in [lesson adapters](../integrations/lesson.py) show two integrations 
 
 ## Slime adapter
 
-The [Slime adapter](../integrations/slime.py) imports 12 FPS viewport captures from disk. It maps movement and three gameplay buttons into a dedicated schema and retains aim and review flags. It marks frames with unmapped controls as skipped so those actions do not become idle labels. Imported manifests and rows omit game state, build identifiers, and checkpoint paths. The game produces the capture and handles in-game replay.
+The [Slime adapter](../integrations/slime/) imports recordings into Player Bot’s action schema. It preserves aim, review flags, and optional decision metadata while omitting raw game telemetry, build identifiers, and checkpoint paths. Frames with decision overlays or unmapped inputs stay available for review and are skipped during gameplay imitation training. The game checkout owns capture and in-game replay.

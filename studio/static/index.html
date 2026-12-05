@@ -13,6 +13,7 @@
   <div class="brand"><span class="dot"></span><span class="brand-name">Player Bot <span class="brand-studio">Studio</span></span></div>
   <nav class="view-switch" aria-label="Views">
     <button id="viewBtnLive" onclick="setMainView('live')"><span id="liveDot" class="live-dot"></span>Live</button>
+    <button id="viewBtnPlay" onclick="setMainView('play')" hidden>Play</button>
     <button id="viewBtnTrain" onclick="setMainView('train')">Train</button>
     <button id="viewBtnAnalytics" class="active" onclick="setMainView('analytics')">Analytics</button>
     <button id="viewBtnReviewer" onclick="setMainView('reviewer')">Reviewer</button>
@@ -156,6 +157,51 @@
         <summary class="lv-log-sum"><span>Output</span><span id="lvLogCount" class="pill">0 lines</span></summary>
         <div id="lvLog" class="log lv-log"></div>
       </details>
+    </div>
+
+    <div id="playView" class="play-view" style="display:none">
+      <p id="playUnavailable" class="a-sub" hidden>Configure a local live runner to launch a game.</p>
+      <section class="card" aria-labelledby="playHead">
+        <div class="a-head">
+          <div><h2 class="a-title" id="playHead">Play &amp; Coach</h2>
+          <div class="a-sub">Press R in game to take over or return control to the model.</div></div>
+        </div>
+        <div class="form-row"><label for="playModel">Model</label><select id="playModel"></select></div>
+        <div class="form-row"><label for="playThresh">Threshold</label>
+          <input id="playThresh" type="range" min="0.20" max="0.70" step="0.05" value="0.50" oninput="document.getElementById('threshVal').textContent=this.value" />
+          <span id="threshVal" class="pill">0.50</span>
+        </div>
+        <div class="form-row"><label for="playSeconds">Seconds</label><input id="playSeconds" type="number" value="600" min="1" /></div>
+        <div class="form-row"><label for="playOut">Run name</label><input id="playOut" type="text" placeholder="Automatic" /></div>
+        <div class="form-row"><label for="playWindow">Window</label>
+          <select id="playWindow"><option value="fullscreen">Fullscreen</option><option value="large" selected>Large, 1152×768</option><option value="medium">Medium, 960×640</option><option value="small">Small, 768×512</option></select>
+        </div>
+        <div class="form-row"><label><input id="playFresh" type="checkbox" /> Fresh save</label><label><input id="playVideo" type="checkbox" /> Save video</label></div>
+        <button id="playLaunch" class="primary" onclick="startLiveRun('play')" disabled>Launch Model</button>
+        <div class="form-row play-bench"><label for="benchEpisodes">Benchmark episodes</label><input id="benchEpisodes" type="number" value="3" min="1" max="20" /></div>
+        <div class="form-row"><label for="benchSeconds">Seconds per episode</label><input id="benchSeconds" type="number" value="60" min="1" /></div>
+        <button id="benchLaunch" onclick="startLiveRun('bench')" disabled>Benchmark Model</button>
+      </section>
+      <section class="card" aria-labelledby="recHead">
+        <div class="a-head">
+          <div><h2 class="a-title" id="recHead">Record</h2>
+          <div class="a-sub">Use Shift+C in game to start or save a manual capture.</div></div>
+        </div>
+        <div class="form-row"><label for="recMode">Capture mode</label>
+          <select id="recMode">
+            <option value="manual">In-game start and stop</option>
+            <option value="single">Record immediately</option>
+            <option value="replay">Capture for replay (copied save)</option>
+          </select>
+        </div>
+        <div class="form-row"><label for="recSeconds">Seconds per capture</label><input id="recSeconds" type="number" value="600" min="1" /></div>
+        <div class="form-row"><label for="recOut">Run name</label><input id="recOut" type="text" placeholder="Automatic" /></div>
+        <div class="form-row"><label for="recWindow">Window</label>
+          <select id="recWindow"><option value="fullscreen">Fullscreen</option><option value="large" selected>Large, 1152×768</option><option value="medium">Medium, 960×640</option><option value="small">Small, 768×512</option></select>
+        </div>
+        <div class="form-row"><label><input id="recFresh" type="checkbox" /> Fresh save</label><label><input id="recVideo" type="checkbox" /> Save video</label></div>
+        <button id="recordLaunch" class="primary" onclick="startLiveRun('record')" disabled>Launch Game</button>
+      </section>
     </div>
 
     <div id="trainView" class="tv" style="display:none">

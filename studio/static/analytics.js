@@ -26,6 +26,7 @@ function setMainView(view) {
   const rev = document.getElementById('reviewer');
   const empty = document.getElementById('emptyState');
   document.getElementById('liveView').style.display = view === 'live' ? 'flex' : 'none';
+  document.getElementById('playView').style.display = view === 'play' ? 'grid' : 'none';
   document.getElementById('analyticsView').style.display = view === 'analytics' ? 'flex' : 'none';
   document.getElementById('trainView').style.display = view === 'train' ? 'flex' : 'none';
   // The sidebar is the Reviewer's run picker; every other view gets the full width.

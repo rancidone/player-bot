@@ -17,6 +17,7 @@ class SlimeAdapterTests(unittest.TestCase):
             capture.mkdir()
             (capture / "session.json").write_text(json.dumps({
                 "source": "policy", "fps": 12, "build": "private-build", "checkpoint": "local-model.pt",
+                "controls": [*SCHEMA.movement, "fire", "dash", "unsupported"],
             }))
             frame = Image.new("RGB", (24, 24), "blue")
             frame.save(capture / "frame.jpg")
@@ -42,6 +43,13 @@ class SlimeAdapterTests(unittest.TestCase):
             self.assertEqual(rows[1]["keys"], ["dash"])
             self.assertFalse(rows[1]["teacher"])
             self.assertTrue(rows[1]["skip"])
+
+            full = root / "full"
+            self.assertEqual(import_recording(capture, full, capture_controls=True), 2)
+            info, rows = read_session(full)
+            self.assertEqual(session_schema(info).actions, (*SCHEMA.movement, "fire", "dash", "unsupported"))
+            self.assertEqual(rows[1]["keys"], ["dash", "unsupported"])
+            self.assertNotIn("skip", rows[1])
 
             samples.write_text(json.dumps(row) + "\n" + json.dumps({**other, "aim": [0.4, 2]}) + "\n")
             failed = root / "invalid"

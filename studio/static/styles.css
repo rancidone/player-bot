@@ -875,3 +875,9 @@ button.ho-mark:hover { background: var(--panel-2); outline: 1px solid var(--bord
 .ho-mark.valid { color: var(--blue); }
 .ho-mark.test { color: #c9a8ff; }
 .ho-legend .ho-mark { width: auto; height: auto; }
+.play-view { grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 12px; align-items: start; }
+.play-view > p { grid-column: 1 / -1; }
+.play-view .a-title { margin: 0; }
+.play-view input[type="number"] { width: 7em; }
+.play-bench { margin-top: 14px; }
+#viewBtnPlay[hidden] { display: none; }

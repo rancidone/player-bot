@@ -9,6 +9,7 @@ import torch
 
 from curation import training_bookmarks
 from action_schema import DEFAULT_SCHEMA, FPS, HUD_KEYS
+from integrations import live_integrations
 from policy.config import train_defaults
 from policy.model import checkpoint_schema
 from project_settings import MODELS_DIR, ROOT, RUNS_DIR
@@ -207,6 +208,7 @@ def catalog_payload():
         "fps": FPS,
         "runs": list_runs(),
         "models": list_models(),
+        "live_integrations": live_integrations(),
         "next_model": next_model_path(),
         # Steps and learning rate a job uses when the Train form leaves them blank.
         "train_defaults": {

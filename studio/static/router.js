@@ -1,10 +1,10 @@
 // URL routes, so a refresh or Back/Forward keeps your place:
 //   /live[?job=<id>]
-//   /train
+//   /play, /train
 //   /analytics[?report=<name>]
 //   /reviewer[/<run>][?frame=<number>]   (1-based, as shown on screen)
 // The views update the URL through syncUrl(); the router applies a URL to the views.
-const MAIN_VIEWS = ['live', 'train', 'analytics', 'reviewer'];
+const MAIN_VIEWS = ['live', 'play', 'train', 'analytics', 'reviewer'];
 let applyingRoute = false;
 let urlTimer = null;
 // A page opened at a route (not bare /) shouldn't jump to the live view on load.
