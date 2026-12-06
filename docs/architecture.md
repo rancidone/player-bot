@@ -53,3 +53,7 @@ The built-in [lesson adapters](../integrations/lesson.py) show two integrations 
 ## Slime adapter
 
 The [Slime adapter](../integrations/slime/) imports recordings into Player Bot’s action schema. It preserves aim, review flags, and optional decision metadata while omitting raw game telemetry, build identifiers, and checkpoint paths. Frames with decision overlays or unmapped inputs stay available for review and are skipped during gameplay imitation training. The game checkout owns capture and in-game replay.
+
+## Recorded state
+
+An integration can also record numeric state with each picture. Declare the names once under `state` in `session.json` as `{"inputs": [...], "targets": [...]}`. Each frame row then carries `state`, a list of finite numbers in input order, and optionally `state_targets`, in target order, with `null` for a value that is undefined on that frame. The model reads `state` together with the picture. An auxiliary head fits `state_targets` with weight `--state-weight`. The head shapes training only and is never used to choose actions. Every recording in a training command must declare the same names, and the checkpoint keeps them so live play can check that the game still provides them. Recordings without a spec train pixel-only models as before. The [cheater-bot integration](../integrations/slime_cheater/) uses this for privileged Slime state.

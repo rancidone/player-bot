@@ -16,6 +16,9 @@ from .metadata import capture_decision, decision_metadata, layout_metadata, obse
 
 
 SCHEMA = ActionSchema("slime", (*MOVE_KEYS, "primary", "dash", "special"), MOVE_KEYS)
+# Slime integrations that share the game's controls and its upgrade-choice model.
+# The cheater-bot variant keeps its own ID so its checkpoints never load as regular ones.
+VARIANTS = (SCHEMA.id, "slime-cheater")
 CAPTURE_ACTIONS = {**dict(zip(MOVE_KEYS, MOVE_KEYS)), "fire": "primary", "dash": "dash", "ultimate": "special"}
 _BUTTON_ID = re.compile(r"button_[0-9a-f]{12}")
 

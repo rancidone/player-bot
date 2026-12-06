@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import math
+import re
 import threading
 from pathlib import Path
 
@@ -179,10 +181,74 @@ def frame_tags(directory, count):
     return bookmark_frame_tags(read_bookmarks(directory), count)
 
 
+class StateSpec:
+    """Optional numeric state an integration records beside each picture.
+
+    `inputs` name the values in each row's `state` list, which a model reads with
+    the picture. `targets` name the values in each row's `state_targets` list,
+    which only train auxiliary prediction heads. A target may be null on a frame
+    where it is undefined. Recordings without a spec carry neither list.
+    """
+
+    def __init__(self, inputs=(), targets=()):
+        for name, values in (("inputs", inputs), ("targets", targets)):
+            if not isinstance(values, (tuple, list)) or any(
+                not isinstance(item, str) or not _STATE_NAME.fullmatch(item) for item in values
+            ):
+                raise ValueError(f"State {name} must be a list of lowercase IDs.")
+            if len(set(values)) != len(values):
+                raise ValueError(f"State {name} must be unique.")
+        self.inputs = tuple(inputs)
+        self.targets = tuple(targets)
+
+    def __bool__(self):
+        return bool(self.inputs or self.targets)
+
+    def __eq__(self, other):
+        return isinstance(other, StateSpec) and (self.inputs, self.targets) == (other.inputs, other.targets)
+
+    def to_dict(self):
+        return {"inputs": list(self.inputs), "targets": list(self.targets)}
+
+    def check_row(self, row, path):
+        for field, names, nullable in (("state", self.inputs, False), ("state_targets", self.targets, True)):
+            values = row.get(field)
+            if values is None:
+                continue
+            if not isinstance(values, list) or len(values) != len(names) or any(
+                not (nullable and value is None) and (
+                    type(value) not in (int, float) or not math.isfinite(value))
+                for value in values
+            ):
+                raise ValueError(f"{path}: expected {len(names)} finite {field} values per row.")
+
+
+_STATE_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def session_state(info):
+    value = info.get("state")
+    if value is None:
+        return StateSpec()
+    if not isinstance(value, dict) or set(value) - {"inputs", "targets"}:
+        raise ValueError("A state spec has inputs and targets lists.")
+    return StateSpec(value.get("inputs", ()), value.get("targets", ()))
+
+
+def recording_state(paths):
+    first, *rest = paths
+    spec = session_state(read_session_info(first))
+    for path in rest:
+        if session_state(read_session_info(path)) != spec:
+            raise ValueError(f"{path} records different state values than {first}.")
+    return spec
+
+
 class Session:
-    def __init__(self, path, source, *, schema=DEFAULT_SCHEMA, **details):
+    def __init__(self, path, source, *, schema=DEFAULT_SCHEMA, state=None, **details):
         self.path = Path(path)
         self.schema = schema
+        self.state = state or StateSpec()
         self.path.mkdir(parents=True, exist_ok=False)
         self.info = {
             **details,
@@ -192,6 +258,7 @@ class Session:
             "hud_keys": list(HUD_KEYS),
             "controls": list(schema.actions),
             "action_schema": schema.to_dict(),
+            **({"state": self.state.to_dict()} if self.state else {}),
         }
         (self.path / "session.json").write_text(json.dumps(self.info, indent=2))
         self.file = (self.path / "samples.jsonl").open("x", buffering=1)
@@ -213,6 +280,9 @@ class Session:
     def append(self, image, timestamp, keys, aim, **extra):
         keys = sorted(set(keys))
         check_actions(keys, self.schema, self.path)
+        if not self.state and ("state" in extra or "state_targets" in extra):
+            raise ValueError(f"{self.path} was not created with a state spec.")
+        self.state.check_row(extra, self.path)
         name = f"{self.count:06}.jpg"
         image.convert("RGB").save(self.path / name, quality=85)
         row = {
@@ -296,6 +366,7 @@ def read_session_info(path):
         raise ValueError(f"Unsupported session format in {path}")
     try:
         session_schema(info)
+        session_state(info)
     except ValueError as error:
         raise ValueError(f"{path}: {error}") from error
     return info
@@ -326,6 +397,9 @@ def read_session(path):
     if not rows:
         raise ValueError(f"No captured frames in {path}")
     check_actions({k for row in rows for k in row["keys"]}, session_schema(info), path)
+    if state := session_state(info):
+        for row in rows:
+            state.check_row(row, path)
     if info["format"] == DATA_FORMAT:
         layouts = info.get("layouts", {})
         if not isinstance(layouts, dict):

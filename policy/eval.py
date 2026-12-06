@@ -12,7 +12,7 @@ from action_schema import require_same_schema
 # A non-movement key is a tag's signature when you press it in at least this
 # share of that tag's bookmarks.
 SIGNATURE_SHARE = 0.5
-from policy.data import encode_hud, encode_target, is_good_row, stack_u8
+from policy.data import encode_hud, encode_state_targets, encode_target, is_good_row, stack_u8
 from policy.model import heatmap_aim_loss, move_class
 
 
@@ -20,7 +20,8 @@ class Objective:
     """The loss on demonstrated frames. Training minimizes it and validation picks
     the saved epoch by it, so the epoch is chosen on what training optimizes."""
 
-    def __init__(self, schema, pos_weight, aim_weight, grid, see_weight=0.0, see_pos_weight=None):
+    def __init__(self, schema, pos_weight, aim_weight, grid, see_weight=0.0, see_pos_weight=None, *,
+                 state_weight=0.0):
         # The movement keys hold the 9-way head's decision, not logits, so they're
         # scored by its own cross-entropy instead.
         self.move_columns = schema.movement_columns
@@ -30,6 +31,7 @@ class Objective:
         self.grid = grid
         self.see_weight = float(see_weight)
         self.see_pos_weight = see_pos_weight
+        self.state_weight = float(state_weight)
 
     def demonstrated_parts(self, out, keys, aim, mask):
         """The demonstrated loss split into its weighted terms: keys, move, aim. They sum to it."""
@@ -59,6 +61,17 @@ class Objective:
         weight = None if self.see_pos_weight is None else self.see_pos_weight.view(1, -1, 1, 1)
         loss = F.binary_cross_entropy_with_logits(logits, sees[logged].float(), pos_weight=weight)
         return self.see_weight * loss
+
+
+    def state_targets(self, out, values, known):
+        """Smooth L1 toward the recorded oracle values on frames that define them.
+
+        Like seeing, every frame counts whoever was playing: the values describe the game.
+        """
+        if self.state_weight <= 0 or out.get("state_targets") is None or not known.any():
+            return None
+        predicted = out["state_targets"].float()[known]
+        return self.state_weight * F.smooth_l1_loss(predicted, values.float()[known], beta=0.1)
 
 
 class LossMeter:
@@ -251,10 +264,18 @@ def evaluate_session(model, valid_datasets, device, objective=None, chunk_size=6
             frames = torch.stack(
                 [stack_u8([ds.frame(max(0, i - back)) for back in memory]) for i in range(start, end)]
             ).to(device, non_blocking=True).float().div_(255.0)
-            hud = torch.stack([encode_hud(rows[i].get("hud"), hud_dim) for i in range(start, end)]).to(device)
+            hud = torch.stack([encode_hud(rows[i].get("state"), hud_dim) for i in range(start, end)]).to(device)
             out = model._run(frames.unsqueeze(0), hud=hud.unsqueeze(0), hidden=hidden)
             hidden = out["hidden"]
             out = {k: v[0] for k, v in out.items() if k != "hidden" and v is not None}
+            if objective is not None and out.get("state_targets") is not None:
+                count = getattr(model, "state_target_count", 0)
+                pairs = [encode_state_targets(rows[i].get("state_targets"), count) for i in range(start, end)]
+                known = torch.stack([k for _, k in pairs]).to(device)
+                oracle_loss = objective.state_targets(
+                    out, torch.stack([v for v, _ in pairs]).to(device), known)
+                if oracle_loss is not None:
+                    meter.add("state", oracle_loss, int(known.any(dim=-1).sum()))
             logged = ds.logged[start:end]
             if logged.any():
                 any_logged = True

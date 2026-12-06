@@ -54,11 +54,15 @@ def build_live_argv(action, body):
             raise ValueError("Choose a recording mode.")
         if mode != "single":
             argv.append(f"--{mode}")
+        integration = body.get("integration") or runners[0]
+        if integration not in runners:
+            raise ValueError("Choose an available live integration.")
     else:
         model = existing_model(body.get("model"))
         schema = checkpoint_schema(torch.load(ROOT / model, map_location="cpu", weights_only=True))
         if schema.id not in runners:
             raise ValueError("Choose a checkpoint with an available live runner.")
+        integration = schema.id
         threshold = float(body.get("threshold", 0.5))
         if not 0 <= threshold <= 1:
             raise ValueError("Threshold must be between zero and one.")
@@ -81,6 +85,8 @@ def build_live_argv(action, body):
         raise ValueError("Choose a window size.")
     argv += ["--seconds", str(seconds), "--window", window]
     argv += [f"--{flag}" for flag in ("fresh", "video") if body.get(flag)]
+    if integration != runners[0]:
+        argv += ["--integration", integration]
     return argv
 
 

@@ -43,15 +43,17 @@ from policy.data import (
 from policy.eval import LossMeter, Objective, evaluate_session, loss_text
 from policy.model import Player, load_model, move_class
 from training_events import encode_training_event
-from sessions import read_session, recording_fingerprint, recording_schema, session_schema
+from sessions import read_session, recording_fingerprint, recording_schema, recording_state, session_schema
 
 
-def _init_model(start, output, memory_preset, width, gru_dim, schema, vision_resolution):
+def _init_model(start, output, memory_preset, width, gru_dim, schema, vision_resolution, state):
     revision = 1
     training_history = []
     if start:
         model = load_model(start)
         require_same_schema(model.schema, schema, start)
+        if model.state_spec != state:
+            raise ValueError(f"{start} was trained with different state values than these recordings.")
         if vision_resolution is not None and vision_resolution != model.vision_resolution:
             raise ValueError(f"The starting checkpoint uses {model.vision_resolution} vision resolution.")
         return model, model.memory, model.width, model.gru_dim, model.revision + 1, list(model.training_history)
@@ -62,8 +64,9 @@ def _init_model(start, output, memory_preset, width, gru_dim, schema, vision_res
             revision = int(prev.get("revision", 1)) + 1
         except Exception:
             revision = 2
-    model = Player(hud_dim=0, memory=memory, width=width, gru_dim=gru_dim, schema=schema,
-                   vision_resolution=vision_resolution or DEFAULT_VISION_RESOLUTION)
+    model = Player(hud_dim=len(state.inputs), memory=memory, width=width, gru_dim=gru_dim, schema=schema,
+                   vision_resolution=vision_resolution or DEFAULT_VISION_RESOLUTION,
+                   state_targets=len(state.targets))
     return model, memory, width, gru_dim, revision, training_history
 
 
@@ -239,10 +242,11 @@ def _see_pos_weight(datasets, device):
     return ((cells - full) / full.clamp(min=1)).sqrt().clamp(1, 30).to(device)
 
 
-def _build_objective(schema, good_keys, aim_weight, grid, device, see_weight=0.0, see_pos_weight=None):
+def _build_objective(schema, good_keys, aim_weight, grid, device, see_weight=0.0, see_pos_weight=None,
+                     state_weight=0.0):
     positive = torch.tensor([sum(k in keys for keys in good_keys) for k in schema.actions])
     pos_weight = ((len(good_keys) - positive) / positive.clamp(min=1)).sqrt().clamp(1, 10).to(device)
-    return Objective(schema, pos_weight, aim_weight, grid, see_weight, see_pos_weight)
+    return Objective(schema, pos_weight, aim_weight, grid, see_weight, see_pos_weight, state_weight=state_weight)
 
 
 def _bad_action_loss(out, keys, bad_mask, objective):
@@ -270,7 +274,7 @@ def _train_step(model, batch, datasets, objective, optimizer, *, use_seq, burn_i
                 meter=None):
     """One optimizer step. `meter` collects the step's loss terms, weighted by frames as on the valid runs."""
     if use_seq:
-        frames_u8, hud, keys, aim, good_m, bad_m, initial, frame_index, run_ids, sees, logged = batch
+        frames_u8, hud, keys, aim, good_m, bad_m, initial, frame_index, run_ids, sees, logged, oracle, known = batch
         frames = frames_u8.to(device, non_blocking=True).float().div_(255.0)
         if augment:
             frames = jitter_batch(frames)
@@ -283,7 +287,8 @@ def _train_step(model, batch, datasets, objective, optimizer, *, use_seq, burn_i
         warm_states = None
         # Clips near the start have less history. End the shared warm-up before
         # the earliest loss-bearing frame so short clips still train.
-        early_targets = (good_m[:, :burn_in] > 0) | (bad_m[:, :burn_in] > 0) | logged[:, :burn_in]
+        early_targets = ((good_m[:, :burn_in] > 0) | (bad_m[:, :burn_in] > 0) | logged[:, :burn_in]
+                         | known[:, :burn_in].any(dim=-1))
         early_frames = early_targets.any(dim=0).nonzero()
         cut = int(early_frames[0, 0]) if early_frames.numel() else burn_in
         if cut:
@@ -299,6 +304,7 @@ def _train_step(model, batch, datasets, objective, optimizer, *, use_seq, burn_i
         keys, aim = keys[:, cut:], aim[:, cut:]
         good_mask, bad_mask = good_mask[:, cut:], bad_mask[:, cut:]
         sees, logged = sees[:, cut:], logged[:, cut:]
+        oracle, known = oracle[:, cut:], known[:, cut:]
         # Keep each run's stored memory fresh for the clips that follow.
         states = out["states"].detach()
         if warm_states is not None:
@@ -308,7 +314,7 @@ def _train_step(model, batch, datasets, objective, optimizer, *, use_seq, burn_i
             real = frame_index[b] >= 0
             datasets[int(run_ids[b])].states[frame_index[b][real]] = states[b][real]
     else:
-        frames_u8, hud, keys, aim, is_bad, sees, logged = batch
+        frames_u8, hud, keys, aim, is_bad, sees, logged, oracle, known = batch
         frames = frames_u8.to(device, non_blocking=True).float().div_(255.0)
         if augment:
             frames = jitter_batch(frames)
@@ -335,6 +341,11 @@ def _train_step(model, batch, datasets, objective, optimizer, *, use_seq, burn_i
         loss = loss + seeing
         if meter is not None:
             meter.add("see", seeing, logged.sum())
+    oracle_loss = objective.state_targets(out, oracle.to(device, non_blocking=True), known.to(device, non_blocking=True))
+    if oracle_loss is not None:
+        loss = loss + oracle_loss
+        if meter is not None:
+            meter.add("state", oracle_loss, known.any(dim=-1).sum())
     if not loss.requires_grad:
         return
     optimizer.zero_grad()
@@ -433,6 +444,7 @@ def train(
     focus_share=None,
     structured_metrics=False,
     vision_resolution=None,
+    state_weight=1.0,
 ):
     """Train for `steps` optimizer steps (rounded to whole epochs), or exactly `epochs` if given.
 
@@ -468,6 +480,7 @@ def train(
     if test_set & (train_set | valid_set):
         raise ValueError("Use separate recordings for --test: it must not be trained on or used to pick the epoch.")
     schema = recording_schema([*paths, *validation, *test])
+    state = recording_state([*paths, *validation, *test])
     move_head = "nine" if schema.movement else "none"
     if not schema.movement:
         pick_weights["move"] = 0
@@ -488,9 +501,9 @@ def train(
     if device.type == "cpu":
         torch.set_num_threads(min(4, torch.get_num_threads()))
     model, memory, width, gru_dim, revision, training_history = _init_model(
-        start, output, memory_preset, width, gru_dim, schema, vision_resolution
+        start, output, memory_preset, width, gru_dim, schema, vision_resolution, state
     )
-    model.pixels_only = True
+    model.pixels_only = not state.inputs
     model.to(device)
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True  # pick the fastest conv algorithm per shape
@@ -540,6 +553,7 @@ def train(
         schema, good_keys, aim_weight, model.grid, device,
         see_weight=see_weight if logged_frames else 0.0,
         see_pos_weight=_see_pos_weight(datasets, device) if logged_frames else None,
+        state_weight=state_weight if state.targets else 0.0,
     )
     clip_frames = datasets[0].seq_len if use_seq else 1
     burn_in = datasets[0].burn_in if use_seq else 0
@@ -563,6 +577,9 @@ def train(
         f"({epochs} epochs{f' for a {steps}-step budget' if steps else ''})",
         epochs=epochs, steps_per_epoch=len(loader), gru_dim=gru_dim, action_schema=schema.to_dict(),
     )
+    if state:
+        print(f"State: {len(state.inputs)} recorded inputs, {len(state.targets)} oracle targets "
+              f"(weight {objective.state_weight:g}).", flush=True)
     if use_seq:
         for d in datasets:
             fill_states(model, d, device)
@@ -699,6 +716,7 @@ def train(
         "all_practice": all_practice,
         "focus_examples": sum(d.focus_examples for d in datasets),
         "see_weight": see_weight,
+        "state_weight": objective.state_weight,
         "see_frames": logged_frames,
         "see_f1": saved_score.see_f1 or None,
         "test_see_f1": (test_score.see_f1 or None) if test_score else None,
@@ -736,8 +754,9 @@ def train(
             "size": list(model.size),
             "vision_resolution": model.vision_resolution,
             "keys": list(schema.actions),
-            "pixels_only": True,
-            "hud_keys": list(HUD_KEYS) if model.hud_dim else [],
+            "pixels_only": not state.inputs,
+            "hud_keys": list(state.inputs),
+            **({"state_inputs": list(state.inputs), "state_targets": list(state.targets)} if state else {}),
             "memory": list(memory),
             "width": width,
             "gru_dim": gru_dim,

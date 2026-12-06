@@ -41,7 +41,7 @@ def human_clips(directory, *, synthetic_demo=False, session=None):
             continue  # A recorded frame needs a subsequent human input.
         first, last = indices[0][0], indices[-1][0]
         clean = [
-            {k: row[k] for k in ("frame", "time", "keys", "aim", "observation") if k in row}
+            {k: row[k] for k in ("frame", "time", "keys", "aim", "observation", "state", "state_targets") if k in row}
             for _, row in indices
         ]
         for row in clean:
@@ -72,6 +72,7 @@ def human_clips(directory, *, synthetic_demo=False, session=None):
                     **({"layouts": {key: layouts[key] for key in sorted(references)}} if references else {}),
                     "source": source,
                     "action_schema": session_schema(info).to_dict(),
+                    **({"state": info["state"]} if "state" in info else {}),
                     "original_session": parent,
                     "original_fingerprint": original_fingerprint,
                     "original_start": info.get("original_start", 0) + first,

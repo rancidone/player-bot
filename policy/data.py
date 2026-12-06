@@ -13,7 +13,7 @@ from curation import training_bookmarks
 from action_schema import DEFAULT_HUD, FPS, HUD_KEYS
 from policy.config import BURN_IN, CLIP_STRIDE, MEMORY, PROGRESS_SECONDS, SEE_CLASSES, SIZE, VISION_STRIDE
 from sessions import (
-    bookmark_frame_tags, practice_bookmarks, session_schema,
+    bookmark_frame_tags, practice_bookmarks, session_schema, session_state,
     read_session, targets,
 )
 
@@ -60,6 +60,13 @@ def encode_hud(raw_hud, hud_dim=len(HUD_KEYS)):
     else:
         vals = (DEFAULT_HUD + [0.0] * hud_dim)[:hud_dim]
     return torch.tensor(vals, dtype=torch.float32)
+
+
+def encode_state_targets(values, count):
+    """Oracle target values and which of them this frame defines."""
+    values = values if isinstance(values, list) and len(values) == count else [None] * count
+    known = torch.tensor([value is not None for value in values], dtype=torch.bool)
+    return torch.tensor([0.0 if value is None else float(value) for value in values], dtype=torch.float32), known
 
 
 def see_grid(size=SIZE):
@@ -149,6 +156,7 @@ class Examples(Dataset):
         else:
             info, self.rows, bookmarks = segment
         self.schema = session_schema(info)
+        self.state = session_state(info)
         self.original_session = info.get("original_session", self.path.name)
         self.original_fingerprint = info.get("original_fingerprint")
         self.targets = targets(info, self.rows)
@@ -199,8 +207,10 @@ class Examples(Dataset):
         row = self.rows[index]
         frames = stack_u8([self.frame(max(0, index - back)) for back in self.memory])
         keys, aim = encode_target(self.targets[index], self.schema)
-        hud = encode_hud(row.get("hud"))
-        return frames, hud, keys, aim, torch.tensor(1.0 if is_bad else 0.0), self.sees[index], self.logged[index]
+        hud = encode_hud(row.get("state"), len(self.state.inputs))
+        oracle, known = encode_state_targets(row.get("state_targets"), len(self.state.targets))
+        return (frames, hud, keys, aim, torch.tensor(1.0 if is_bad else 0.0), self.sees[index], self.logged[index],
+                oracle, known)
 
 
 class SequenceExamples(Dataset):
@@ -247,6 +257,7 @@ class SequenceExamples(Dataset):
         else:
             info, self.rows, bookmarks = segment
         self.schema = session_schema(info)
+        self.state = session_state(info)
         self.original_session = info.get("original_session", self.path.name)
         self.original_fingerprint = info.get("original_fingerprint")
         self.targets = targets(info, self.rows)
@@ -333,6 +344,7 @@ class SequenceExamples(Dataset):
         lead = start - first
         initial = self.states[first - 1].clone() if first > 0 else torch.zeros(self.states.shape[1])
         frames_list, hud_list, keys_list, aim_list = [], [], [], []
+        oracle_list, known_list = [], []
         good_list, bad_list, index_list, rows_seen = [], [], [], []
         for offset in range(self.burn_in + self.seq_len):
             i = min(n - 1, first + offset)
@@ -341,7 +353,11 @@ class SequenceExamples(Dataset):
             frames_list.append(
                 stack_u8([self.frame(max(0, i - back)) for back in self.memory])
             )
-            hud_list.append(encode_hud(row.get("hud")))
+            hud_list.append(encode_hud(row.get("state"), len(self.state.inputs)))
+            oracle, known = encode_state_targets(row.get("state_targets"), len(self.state.targets))
+            oracle_list.append(oracle)
+            # Oracle targets describe the game, not the player, so every real frame counts.
+            known_list.append(known & (offset >= lead and first + offset < n))
             keys, aim = encode_target(self.targets[i], self.schema)
             keys_list.append(keys)
             aim_list.append(aim)
@@ -375,6 +391,8 @@ class SequenceExamples(Dataset):
             self.sees[rows_seen],
             # Padding past a run's end repeats its last frame; don't score it twice.
             self.logged[rows_seen] & (torch.tensor(index_list) >= 0),
+            torch.stack(oracle_list),
+            torch.stack(known_list),
         )
 
 
@@ -390,7 +408,7 @@ def fill_states(model, dataset, device, chunk_size=64):
         frames = torch.stack(
             [stack_u8([dataset.frame(max(0, i - back)) for back in model.memory]) for i in range(start, end)]
         ).to(device).float().div_(255.0)
-        hud = torch.stack([encode_hud(rows[i].get("hud"), model.hud_dim) for i in range(start, end)]).to(device)
+        hud = torch.stack([encode_hud(rows[i].get("state"), model.hud_dim) for i in range(start, end)]).to(device)
         out = model._run(frames.unsqueeze(0), hud=hud.unsqueeze(0), hidden=hidden)
         hidden = out["hidden"]
         dataset.states[start:end] = out["states"][0].float().cpu()

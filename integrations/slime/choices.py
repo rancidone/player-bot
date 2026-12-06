@@ -13,7 +13,7 @@ from torch.nn import functional as F
 
 from policy.model import checkpoint_schema
 
-from . import SCHEMA
+from . import SCHEMA, VARIANTS
 from .metadata import decision_metadata
 
 
@@ -45,6 +45,8 @@ class ChoiceHead(nn.Sequential):
 
 
 def choice_head(adapter_data, *, refit_legacy=False):
+    # Every Slime variant stores its choice model under the regular Slime adapter key:
+    # it reads only decision metadata, which the variants share.
     adapter = adapter_data.get(SCHEMA.id, {})
     payload = adapter.get("choice_head", adapter.get("whim_head"))
     if payload is None:
@@ -64,7 +66,7 @@ def choice_head(adapter_data, *, refit_legacy=False):
 
 def _read_checkpoint(path):
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    if checkpoint_schema(checkpoint).id != SCHEMA.id:
+    if checkpoint_schema(checkpoint).id not in VARIANTS:
         raise ValueError(f"{path} is not a Slime checkpoint.")
     return checkpoint
 

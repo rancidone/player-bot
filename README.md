@@ -49,6 +49,19 @@ Open `slime-run` in Studio to review the recorded movement, aim, and action labe
 
 Use `import-slime --capture-controls` to preserve the full set of inputs as generic button IDs. Studio’s **Play** view uses the trainer tools in the Slime game checkout for recording, live play, and benchmarking. Player Bot looks for a sibling `slimepocalypse` checkout by default. Set `PLAYER_BOT_SLIME_GAME` or pass `--game` to a live CLI command to use another checkout.
 
+## Cheater-bot
+
+Cheater-bot is a separate Slime player that trains with privileged game state. Its recordings and checkpoints use the `slime-cheater` integration ID, so the regular Slime player can't load them, and the cheater runtime can't load regular checkpoints. Add `--integration slime-cheater` to a live command:
+
+```sh
+uv run --locked player.py record --integration slime-cheater
+uv run --locked player.py train runs/cheater-record-a --valid runs/cheater-record-b \
+  --out models/cheater-bot/cheater.pt
+uv run --locked player.py play --integration slime-cheater --model models/cheater-bot/cheater.pt
+```
+
+The same flag works with `capture`, `branch`, and `resimulate`. With it, a source run of the game logs exact positions, velocities, and timers for the player, enemies and their types, projectiles, floor hazards, telegraphed attacks, wolf dashes, and the boss bell beside each picture. It also logs everything else the picture shows: the screen and its menu buttons, wall distances around the player, exits, pickups, the dungeon map's next uncleared room and end room, allies, and the run's status. Projectile and saw paths are simulated forward with the game's own movement and hit rules. The state is meant to be complete enough to train without vision later. It also logs oracle answers such as the intercept aim point, the time until the next hit, and which way clears it. The model reads the state with the picture. The oracle answers train an auxiliary head (`--state-weight`, default 1) and are never used to pick inputs. Live actions are sampled from the model, as for the regular player. Exported game builds exclude the hook. Both players share the Slime controls, live runtime, and upgrade-choice model, so `train-choices` and `sample-choice` accept either kind of checkpoint.
+
 See [the architecture and recording format](docs/architecture.md) for the data boundary and a custom training command. The Player Bot source is [MIT licensed](LICENSE). The Slime preview is included for viewing. Local recordings, checkpoints, videos, job logs, and reports are ignored by Git.
 
 ## Verification

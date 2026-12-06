@@ -7,10 +7,13 @@ from .choices import choice_head, sample_choice
 
 
 class LivePolicy:
+    """Live play for the regular Slime player. Subclasses reuse it for other Slime variants."""
+
+    integration = SCHEMA.id
+
     def __init__(self, checkpoint, controls, threshold=0.5):
         model = load_model(checkpoint)
-        if model.schema.id != SCHEMA.id:
-            raise ValueError("Live Slime play needs a Slime checkpoint.")
+        self.check_model(model)
         if not 0 <= threshold <= 1:
             raise ValueError("Model threshold must be between zero and one.")
 
@@ -28,10 +31,16 @@ class LivePolicy:
         self.threshold = threshold
         self.choice_head = choice_head(model.adapter_data)
 
-    def sample(self, frame, *, reset=False):
+    def check_model(self, model):
+        if model.schema.id != self.integration:
+            raise ValueError("Live Slime play needs a Slime checkpoint.")
+        if getattr(model, "state_spec", None):
+            raise ValueError("This checkpoint reads privileged state. Play it with --integration slime-cheater.")
+
+    def sample(self, frame, *, reset=False, state=None):
         if reset:
             self.state.reset_memory()
-        keys, aim, probabilities = self.state.sample(frame, threshold=self.threshold)
+        keys, aim, probabilities = self.state.sample(frame, state, threshold=self.threshold)
         return ([self.bindings[key] for key in keys], aim,
                 {self.bindings[key]: p for key, p in probabilities.items()})
 

@@ -56,7 +56,7 @@ class Player(nn.Module):
     """
 
     def __init__(self, hud_dim=len(HUD_KEYS), memory=MEMORY_PRESETS["2f"], width="medium", gru_dim=128, *,
-                 schema=DEFAULT_SCHEMA, vision_resolution=DEFAULT_VISION_RESOLUTION):
+                 schema=DEFAULT_SCHEMA, vision_resolution=DEFAULT_VISION_RESOLUTION, state_targets=0):
         super().__init__()
         if vision_resolution not in VISION_RESOLUTIONS:
             raise ValueError(f"Unknown vision resolution {vision_resolution!r}.")
@@ -126,6 +126,12 @@ class Player(nn.Module):
         # Training-only: which grid cells hold each SEE_CLASSES object. Play never
         # reads it; its loss teaches the vision layers to notice those objects.
         self.sees = nn.Conv2d(c2, len(SEE_CLASSES), 1)
+        # Training-only: predicts an integration's recorded oracle values (state targets)
+        # from memory. Play never reads it; its loss shapes what the memory tracks.
+        self.state_target_count = int(state_targets)
+        self.state_head = nn.Sequential(
+            nn.Linear(head_in, 128), nn.SiLU(), nn.Linear(128, self.state_target_count),
+        ) if self.state_target_count else None
 
     def _encode_steps(self, frames, hud=None):
         coords = self.coords
@@ -224,8 +230,11 @@ class Player(nn.Module):
             out["aim"] = self.aim_point(logits.argmax(dim=-1), offsets).reshape(b, t, 2)
         if include_seeing:
             out["see_logits"] = self.sees(maps).reshape(b, t, len(SEE_CLASSES), *self.grid)
+        if include_seeing and self.state_head is not None:
+            out["state_targets"] = self.state_head(feat)
         if not seq:
-            for name in ("keys", "states", "move_logits", "aim_logits", "aim_offsets", "aim", "see_logits"):
+            for name in ("keys", "states", "move_logits", "aim_logits", "aim_offsets", "aim", "see_logits",
+                         "state_targets"):
                 if out.get(name) is not None:
                     out[name] = out[name].squeeze(1)
         return out
@@ -380,9 +389,16 @@ def checkpoint_schema(state):
         entry.get("see_frames", 0) and entry.get("see_weight", 0) for entry in state.get("training_history", [])
     ):
         raise ValueError("Choose a demonstration-only checkpoint.")
-    if state.get("hud_keys") != list(HUD_KEYS):
+    if state.get("hud_keys") != state.get("state_inputs", list(HUD_KEYS)):
         raise ValueError("This checkpoint needs a different HUD layout. Train a new model.")
     return schema
+
+
+def checkpoint_state(state):
+    """The numeric state inputs and oracle targets a checkpoint was trained with."""
+    from sessions import StateSpec
+
+    return StateSpec(state.get("state_inputs", ()), state.get("state_targets", ()))
 
 
 def load_model(path):
@@ -402,6 +418,7 @@ def load_model(path):
         gru_dim=int(state["gru_dim"]),
         schema=schema,
         vision_resolution=resolution,
+        state_targets=len(state.get("state_targets", ())),
     )
     # Every weight must match exactly. A loose load leaves unmatched layers at their
     # random starting values and the model plays badly without saying why.
@@ -421,6 +438,7 @@ def load_model(path):
             f"({'; '.join(problems)}). Train a new model."
         )
     model.pixels_only = state.get("pixels_only", False)
+    model.state_spec = checkpoint_state(state)
     model.adapter_data = state.get("adapters", {})
     model.ratio = state["ratio"]
     model.revision = int(state.get("revision", 1))
