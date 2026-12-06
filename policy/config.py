@@ -14,6 +14,8 @@ VISION_RESOLUTIONS = {
     "480x320-fine": (LARGE_SIZE, LARGE_SIZE),
 }
 DEFAULT_VISION_RESOLUTION = "240x160"
+# Frames a state-only model (no vision) is fed: only their count matters.
+STATE_ONLY_SIZE = (8, 8)
 # Checkpoints trained on labels from targets() (the response to each picture).
 LABELS = "response"
 # Default lookback for the frame stacks datasets and History build.

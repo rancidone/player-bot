@@ -5,4 +5,6 @@
 
 ## Data format
 
-`session.json` carries `"state": {"inputs": [...], "targets": [...]}` with the names the game announced. Each frame row carries `state`, a list of finite numbers in input order, and optionally `state_targets`, a list in target order where `null` marks a value that is undefined on that frame (for example, an aim point with no enemy on screen). Training reads `state` as a model input and fits `state_targets` with `--state-weight` (default 1).
+`session.json` carries `"state": {"inputs": [...], "targets": [...]}` with the names the game announced. Each frame row carries `state`, a list of finite numbers in input order, and optionally `state_targets`, a list in target order where `null` marks a value that is undefined on that frame (for example, an aim point with no enemy on screen). Training reads `state` as a model input and fits `state_targets` with `--state-weight` (default 1). Values are matched by name across recordings, checkpoints, and live play, so never rely on their order.
+
+Player Bot is public. Describe the state in general terms here, in docs, tests, and commit messages; the game checkout documents its own fields.
