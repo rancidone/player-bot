@@ -55,7 +55,7 @@ class Objective:
         Every frame counts, demonstrated or not: what is on screen doesn't depend
         on who was playing.
         """
-        if self.see_weight <= 0 or not logged.any():
+        if self.see_weight <= 0 or not logged.any() or out.get("see_logits") is None:
             return None
         logits = out["see_logits"].float()[logged]
         weight = None if self.see_pos_weight is None else self.see_pos_weight.view(1, -1, 1, 1)
@@ -277,7 +277,7 @@ def evaluate_session(model, valid_datasets, device, objective=None, chunk_size=6
                 if oracle_loss is not None:
                     meter.add("state", oracle_loss, int(known.any(dim=-1).sum()))
             logged = ds.logged[start:end]
-            if logged.any():
+            if logged.any() and out.get("see_logits") is not None:
                 any_logged = True
                 if objective is not None:
                     seeing = objective.seeing(out, ds.sees[start:end].to(device), logged.to(device))

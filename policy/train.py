@@ -46,16 +46,23 @@ from training_events import encode_training_event
 from sessions import read_session, recording_fingerprint, recording_schema, recording_state, session_schema
 
 
-def _init_model(start, output, memory_preset, width, gru_dim, schema, vision_resolution, state):
+def _init_model(start, output, memory_preset, width, gru_dim, schema, vision_resolution, state, state_only=False):
     revision = 1
     training_history = []
     if start:
         model = load_model(start)
         require_same_schema(model.schema, schema, start)
-        if model.state_spec != state:
-            raise ValueError(f"{start} was trained with different state values than these recordings.")
+        if bool(model.state_spec) != bool(state):
+            raise ValueError(f"{start} was trained {'with' if model.state_spec else 'without'} state values, "
+                             "unlike these recordings.")
+        if missing := model.state_spec.missing(state):
+            print(f"These recordings lack {len(missing)} of the state values {start} reads "
+                  f"(e.g. {', '.join(missing[:3])}); they read as 0 or train nothing.", flush=True)
         if vision_resolution is not None and vision_resolution != model.vision_resolution:
             raise ValueError(f"The starting checkpoint uses {model.vision_resolution} vision resolution.")
+        if state_only == model.pixels:
+            raise ValueError(f"{start} {'reads' if model.pixels else 'ignores'} the picture; "
+                             f"{'drop' if model.pixels else 'pass'} --state-only to continue it.")
         return model, model.memory, model.width, model.gru_dim, model.revision + 1, list(model.training_history)
     memory = MEMORY_PRESETS.get(memory_preset, MEMORY_PRESETS["2f"])
     if output.exists():
@@ -66,7 +73,7 @@ def _init_model(start, output, memory_preset, width, gru_dim, schema, vision_res
             revision = 2
     model = Player(hud_dim=len(state.inputs), memory=memory, width=width, gru_dim=gru_dim, schema=schema,
                    vision_resolution=vision_resolution or DEFAULT_VISION_RESOLUTION,
-                   state_targets=len(state.targets))
+                   state_targets=len(state.targets), pixels=not state_only)
     return model, memory, width, gru_dim, revision, training_history
 
 
@@ -154,7 +161,7 @@ def _check_evaluation_lineage(history, validation, test):
 
 def _build_datasets(paths, validation, test, *, schema, memory, use_seq, seq_len, coach_weight, augment, focus_tag,
                     gru_dim, device, progress_weight, all_practice=False, steps_per_epoch=None,
-                    synthetic_demo=False, focus_share=None, size=SIZE, grid=None):
+                    synthetic_demo=False, focus_share=None, size=SIZE, grid=None, state=None):
     def segments(selected):
         for path in selected:
             clips = human_clips(path, synthetic_demo=synthetic_demo)
@@ -165,7 +172,8 @@ def _build_datasets(paths, validation, test, *, schema, memory, use_seq, seq_len
     if use_seq:
         datasets = [
             SequenceExamples(
-                p, segment=segment, size=size, grid=grid, memory=memory, seq_len=seq_len, include_bad=False,
+                p, segment=segment, size=size, grid=grid, state=state, memory=memory, seq_len=seq_len,
+                include_bad=False,
                 coach_weight=coach_weight, augment=augment, focus_tag=focus_tag, gru_dim=gru_dim,
                 progress_weight=progress_weight, all_practice=all_practice,
             )
@@ -183,7 +191,7 @@ def _build_datasets(paths, validation, test, *, schema, memory, use_seq, seq_len
     else:
         datasets = [
             Examples(
-                p, segment=segment, size=size, grid=grid, memory=memory, include_bad=False,
+                p, segment=segment, size=size, grid=grid, state=state, memory=memory, include_bad=False,
                 coach_weight=coach_weight, augment=augment, focus_tag=focus_tag,
                 progress_weight=progress_weight, all_practice=all_practice,
             )
@@ -214,7 +222,8 @@ def _build_datasets(paths, validation, test, *, schema, memory, use_seq, seq_len
         sampler = WeightedRandomSampler(weights, examples_per_epoch, replacement=True)
     loader = DataLoader(combined, batch_size=batch_size, sampler=sampler)
     def evaluation(selected):
-        return [Examples(p, segment=seg, size=size, grid=grid, memory=memory) for p, seg in segments(selected)]
+        return [Examples(p, segment=seg, size=size, grid=grid, state=state, memory=memory)
+                for p, seg in segments(selected)]
 
     held_out, test_sets = evaluation(validation), evaluation(test)
     if not held_out or (test and not test_sets):
@@ -445,6 +454,7 @@ def train(
     structured_metrics=False,
     vision_resolution=None,
     state_weight=1.0,
+    state_only=False,
 ):
     """Train for `steps` optimizer steps (rounded to whole epochs), or exactly `epochs` if given.
 
@@ -481,6 +491,8 @@ def train(
         raise ValueError("Use separate recordings for --test: it must not be trained on or used to pick the epoch.")
     schema = recording_schema([*paths, *validation, *test])
     state = recording_state([*paths, *validation, *test])
+    if state_only and not state.inputs:
+        raise ValueError("--state-only needs recordings that log state inputs.")
     move_head = "nine" if schema.movement else "none"
     if not schema.movement:
         pick_weights["move"] = 0
@@ -501,8 +513,11 @@ def train(
     if device.type == "cpu":
         torch.set_num_threads(min(4, torch.get_num_threads()))
     model, memory, width, gru_dim, revision, training_history = _init_model(
-        start, output, memory_preset, width, gru_dim, schema, vision_resolution, state
+        start, output, memory_preset, width, gru_dim, schema, vision_resolution, state, state_only
     )
+    if start:
+        # A continued model keeps the state layout it was built with; recordings align to it by name.
+        state = model.state_spec
     model.pixels_only = not state.inputs
     model.to(device)
     if device.type == "cuda":
@@ -520,6 +535,7 @@ def train(
         augment=augment, focus_tag=focus_tag, gru_dim=gru_dim, device=device,
         progress_weight=progress_weight, all_practice=all_practice, steps_per_epoch=steps_per_epoch,
         synthetic_demo=synthetic_demo, focus_share=focus_share, size=model.size, grid=model.grid,
+        state=state,
     )
     training_recordings, training_fingerprints = _recording_ids(datasets)
     validation_recordings, validation_fingerprints = _recording_ids(held_out)
@@ -755,6 +771,7 @@ def train(
             "vision_resolution": model.vision_resolution,
             "keys": list(schema.actions),
             "pixels_only": not state.inputs,
+            "pixels": model.pixels,
             "hud_keys": list(state.inputs),
             **({"state_inputs": list(state.inputs), "state_targets": list(state.targets)} if state else {}),
             "memory": list(memory),

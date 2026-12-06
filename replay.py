@@ -27,6 +27,11 @@ def replay(directory, output, checkpoint=None):
         model = load_model(checkpoint)
         require_same_schema(model.schema, session_schema(info), checkpoint)
         state = PolicyState(model)
+        if model.state_spec:
+            from sessions import session_state
+
+            # Feed a state model the recorded state, matched to its inputs by name.
+            rows = model.state_spec.align([dict(row) for row in rows], session_state(info))
     with Image.open(directory / rows[0]["frame"]) as first:
         w, h = first.size
     w += w % 2
@@ -106,7 +111,7 @@ def replay(directory, output, checkpoint=None):
                     8,
                 )
                 if checkpoint:
-                    keys, aim = state.step(frame, hud=row.get("hud"))
+                    keys, aim = state.step(frame, hud=row.get("state") if model.state_spec else row.get("hud"))
                     overlay(draw, aim, keys, "Model", "#ffad63", h + 32, 13)
             end = rows[i + 1]["time"] if i + 1 < len(rows) else row["time"] + 1 / info.get("fps", FPS)
             repeats = round((end - rows[0]["time"]) * 30) - round(

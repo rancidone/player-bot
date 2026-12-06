@@ -15,6 +15,7 @@ from policy.config import (
     MEMORY_PRESETS,
     SEE_CLASSES,
     SIZE,
+    STATE_ONLY_SIZE,
     STILL,
     VISION_RESOLUTIONS,
     VISION_STRIDE,
@@ -53,15 +54,24 @@ class Player(nn.Module):
     (the GRU state picks among visible features, plus an offset inside the chosen
     cell): a single regressed point would average between two good targets, while
     a heatmap keeps both and aims at the likelier one.
+
+    With `pixels=False` the model never looks at the picture: it reads only the
+    integration's recorded state, and scores the same aim grid from memory alone.
     """
 
     def __init__(self, hud_dim=len(HUD_KEYS), memory=MEMORY_PRESETS["2f"], width="medium", gru_dim=128, *,
-                 schema=DEFAULT_SCHEMA, vision_resolution=DEFAULT_VISION_RESOLUTION, state_targets=0):
+                 schema=DEFAULT_SCHEMA, vision_resolution=DEFAULT_VISION_RESOLUTION, state_targets=0, pixels=True):
         super().__init__()
         if vision_resolution not in VISION_RESOLUTIONS:
             raise ValueError(f"Unknown vision resolution {vision_resolution!r}.")
+        if not pixels and hud_dim <= 0:
+            raise ValueError("A model without vision needs recorded state inputs.")
+        self.pixels = bool(pixels)
         self.vision_resolution = vision_resolution
         self.size, (w, h) = VISION_RESOLUTIONS[vision_resolution]
+        if not self.pixels:
+            # Frames still pace the clips; keep them tiny since nothing reads them.
+            self.size = STATE_ONLY_SIZE
         self.schema = schema
         self.move_columns = schema.movement_columns
         self.hud_dim = hud_dim
@@ -74,6 +84,9 @@ class Player(nn.Module):
         xs = torch.linspace(-1.0, 1.0, w)
         grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
         self.register_buffer("coords", torch.stack([grid_x, grid_y]).unsqueeze(0))
+        if not self.pixels:
+            self._build_state_only(hud_dim, schema, state_targets)
+            return
         self.vision = nn.Sequential(
             nn.Conv2d(3 * len(self.memory) + 2, c1, 5, stride=2, padding=2),
             nn.GroupNorm(8, c1),
@@ -98,24 +111,7 @@ class Player(nn.Module):
         feat_dim = vision_dim + (64 if hud_dim > 0 else 0)
         self.gru = nn.GRU(feat_dim, self.gru_dim, batch_first=True) if self.gru_dim > 0 else None
         head_in = self.gru_dim if self.gru is not None else feat_dim
-        self.keyboard = nn.Sequential(
-            nn.Linear(head_in, 128),
-            nn.SiLU(),
-            nn.Dropout(0.1),
-            nn.Linear(128, len(schema.actions)),
-        )
-        self.movement = nn.Sequential(
-            nn.Linear(head_in, 128),
-            nn.SiLU(),
-            nn.Dropout(0.1),
-            nn.Linear(128, 9),
-        ) if self.move_columns else None
-        # Which of up, left, down, right each class holds.
-        table = torch.zeros(9, 4, dtype=torch.bool)
-        for c in range(9):
-            dx, dy = c % 3 - 1, c // 3 - 1
-            table[c] = torch.tensor([dy < 0, dx < 0, dy > 0, dx > 0])
-        self.register_buffer("move_table", table, persistent=False)
+        self._build_heads(head_in, schema, state_targets)
         # Each aim cell scores as (what the memory is looking for) . (what is there),
         # plus a bottom-up saliency term.
         self.aim_query = nn.Linear(head_in, AIM_KEY_DIM)
@@ -126,6 +122,31 @@ class Player(nn.Module):
         # Training-only: which grid cells hold each SEE_CLASSES object. Play never
         # reads it; its loss teaches the vision layers to notice those objects.
         self.sees = nn.Conv2d(c2, len(SEE_CLASSES), 1)
+
+    def _build_state_only(self, hud_dim, schema, state_targets):
+        self.vision = None
+        self.hud_net = nn.Sequential(nn.Linear(hud_dim, 256), nn.SiLU(), nn.Linear(256, 256), nn.SiLU())
+        self.gru = nn.GRU(256, self.gru_dim, batch_first=True) if self.gru_dim > 0 else None
+        head_in = self.gru_dim if self.gru is not None else 256
+        self._build_heads(head_in, schema, state_targets)
+        cells = self.grid[0] * self.grid[1]
+        self.aim_cells = nn.Linear(head_in, cells)
+        self.aim_cell_offsets = nn.Linear(head_in, cells * 2)
+        self.sees = None
+
+    def _build_heads(self, head_in, schema, state_targets):
+        self.keyboard = nn.Sequential(
+            nn.Linear(head_in, 128), nn.SiLU(), nn.Dropout(0.1), nn.Linear(128, len(schema.actions)),
+        )
+        self.movement = nn.Sequential(
+            nn.Linear(head_in, 128), nn.SiLU(), nn.Dropout(0.1), nn.Linear(128, 9),
+        ) if self.move_columns else None
+        # Which of up, left, down, right each class holds.
+        table = torch.zeros(9, 4, dtype=torch.bool)
+        for c in range(9):
+            dx, dy = c % 3 - 1, c // 3 - 1
+            table[c] = torch.tensor([dy < 0, dx < 0, dy > 0, dx > 0])
+        self.register_buffer("move_table", table, persistent=False)
         # Training-only: predicts an integration's recorded oracle values (state targets)
         # from memory. Play never reads it; its loss shapes what the memory tracks.
         self.state_target_count = int(state_targets)
@@ -134,6 +155,10 @@ class Player(nn.Module):
         ) if self.state_target_count else None
 
     def _encode_steps(self, frames, hud=None):
+        if not self.pixels:
+            if hud is None:
+                hud = encode_hud(None, self.hud_dim).to(frames.device, frames.dtype).expand(frames.shape[0], -1)
+            return self.hud_net(hud), None
         coords = self.coords
         if frames.shape[-2:] == coords.shape[-2:]:
             maps = self.vision(torch.cat([frames, coords.expand(frames.shape[0], -1, -1, -1)], dim=1))
@@ -163,6 +188,8 @@ class Player(nn.Module):
 
     def _aim_heatmap(self, ctx, maps):
         """Cell logits [N, H*W] and in-cell offsets [N, H*W, 2]."""
+        if maps is None:
+            return self.aim_cells(ctx), self.aim_cell_offsets(ctx).reshape(ctx.shape[0], -1, 2).sigmoid()
         query = self.aim_query(ctx)
         keys = self.aim_keys(maps).flatten(2)
         logits = (query.unsqueeze(1) @ keys).squeeze(1) / math.sqrt(keys.shape[1])
@@ -222,13 +249,13 @@ class Player(nn.Module):
             out["keys"] = keys
         logits, offsets = self._aim_heatmap(
             scale_grad(feat.reshape(b * t, -1), AIM_SHARED_GRAD),
-            scale_grad(maps, AIM_SHARED_GRAD),
+            scale_grad(maps, AIM_SHARED_GRAD) if maps is not None else None,
         )
         out["aim_logits"] = logits.reshape(b, t, -1)
         out["aim_offsets"] = offsets.reshape(b, t, -1, 2)
         if decode:
             out["aim"] = self.aim_point(logits.argmax(dim=-1), offsets).reshape(b, t, 2)
-        if include_seeing:
+        if include_seeing and maps is not None:
             out["see_logits"] = self.sees(maps).reshape(b, t, len(SEE_CLASSES), *self.grid)
         if include_seeing and self.state_head is not None:
             out["state_targets"] = self.state_head(feat)
@@ -408,8 +435,10 @@ def load_model(path):
     except ValueError as error:
         raise ValueError(f"{path}: {error}") from error
     size = tuple(state.get("size", SIZE))
+    pixels = state.get("pixels", True)
     resolution = state.get("vision_resolution", f"{size[0]}x{size[1]}" if len(size) == 2 else None)
-    if resolution not in VISION_RESOLUTIONS or VISION_RESOLUTIONS[resolution][0] != size:
+    expected = VISION_RESOLUTIONS[resolution][0] if pixels and resolution in VISION_RESOLUTIONS else STATE_ONLY_SIZE
+    if resolution not in VISION_RESOLUTIONS or expected != size:
         raise ValueError(f"Unsupported vision resolution {resolution!r} for input size {size} in {path}.")
     model = Player(
         hud_dim=len(state["hud_keys"]),
@@ -419,6 +448,7 @@ def load_model(path):
         schema=schema,
         vision_resolution=resolution,
         state_targets=len(state.get("state_targets", ())),
+        pixels=pixels,
     )
     # Every weight must match exactly. A loose load leaves unmatched layers at their
     # random starting values and the model plays badly without saying why.

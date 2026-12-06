@@ -32,6 +32,8 @@ _OPTIONS = {
     "aim_weight": dict(type=float, default=4.0, help="aim loss weight relative to keys (default: 4.0)"),
     "state_weight": dict(type=float, default=1.0,
                          help="oracle state-target loss weight for recordings that log them (default: 1.0)"),
+    "state_only": dict(action="store_true",
+                       help="new model reads only the recorded state and never looks at the picture"),
     "see_weight": dict(type=float, choices=(0.0,), default=0.0, help=argparse.SUPPRESS),
     "progress_weight": dict(type=int, default=0, help="extra passes for curated human progress clips"),
     "no_augment": dict(action="store_true", help="disable brightness and contrast jitter during training"),

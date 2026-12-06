@@ -145,6 +145,7 @@ class Examples(Dataset):
         all_practice=False,
         segment=None,
         grid=None,
+        state=None,
     ):
         self.path = Path(directory)
         self.size = tuple(size)
@@ -157,6 +158,10 @@ class Examples(Dataset):
             info, self.rows, bookmarks = segment
         self.schema = session_schema(info)
         self.state = session_state(info)
+        if state is not None and state != self.state:
+            # Copy the rows before aligning, since segments can share them.
+            self.rows = state.align([dict(row) for row in self.rows], self.state)
+            self.state = state
         self.original_session = info.get("original_session", self.path.name)
         self.original_fingerprint = info.get("original_fingerprint")
         self.targets = targets(info, self.rows)
@@ -242,6 +247,7 @@ class SequenceExamples(Dataset):
         all_practice=False,
         segment=None,
         grid=None,
+        state=None,
     ):
         self.path = Path(directory)
         self.size = tuple(size)
@@ -258,6 +264,10 @@ class SequenceExamples(Dataset):
             info, self.rows, bookmarks = segment
         self.schema = session_schema(info)
         self.state = session_state(info)
+        if state is not None and state != self.state:
+            # Copy the rows before aligning, since segments can share them.
+            self.rows = state.align([dict(row) for row in self.rows], self.state)
+            self.state = state
         self.original_session = info.get("original_session", self.path.name)
         self.original_fingerprint = info.get("original_fingerprint")
         self.targets = targets(info, self.rows)

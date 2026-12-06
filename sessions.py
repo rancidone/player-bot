@@ -210,6 +210,32 @@ class StateSpec:
     def to_dict(self):
         return {"inputs": list(self.inputs), "targets": list(self.targets)}
 
+    def missing(self, source):
+        """Names this spec has that `source` does not record."""
+        return [name for name in (*self.inputs, *self.targets)
+                if name not in source.inputs and name not in source.targets]
+
+    def align(self, rows, source):
+        """Rewrite rows recorded with `source` into this spec's order, matching values by name.
+
+        An integration can add, drop or reorder state values between versions, for
+        example when a game catalog grows. An input this spec has but the recording
+        lacks reads 0; a missing target is undefined (null) and so never trains.
+        """
+        if source == self:
+            return rows
+        moves = []
+        for field, names, known, fill in (("state", self.inputs, source.inputs, 0.0),
+                                          ("state_targets", self.targets, source.targets, None)):
+            index = {name: i for i, name in enumerate(known)}
+            moves.append((field, [index.get(name) for name in names], fill))
+        for row in rows:
+            for field, picks, fill in moves:
+                values = row.get(field)
+                if values is not None:
+                    row[field] = [fill if pick is None else values[pick] for pick in picks]
+        return rows
+
     def check_row(self, row, path):
         for field, names, nullable in (("state", self.inputs, False), ("state_targets", self.targets, True)):
             values = row.get(field)
@@ -236,12 +262,22 @@ def session_state(info):
 
 
 def recording_state(paths):
+    """Every state value the recordings log, by name, in first-seen order.
+
+    Recordings from different versions of an integration may name different values;
+    datasets align each to this combined spec. Mixing recordings with and without
+    state is refused, since a missing value is not the same as a zero.
+    """
     first, *rest = paths
     spec = session_state(read_session_info(first))
+    inputs, targets = list(spec.inputs), list(spec.targets)
     for path in rest:
-        if session_state(read_session_info(path)) != spec:
-            raise ValueError(f"{path} records different state values than {first}.")
-    return spec
+        other = session_state(read_session_info(path))
+        if bool(other) != bool(spec):
+            raise ValueError(f"{path} {'records' if other else 'does not record'} state values, unlike {first}.")
+        inputs += [name for name in other.inputs if name not in inputs]
+        targets += [name for name in other.targets if name not in targets]
+    return StateSpec(inputs, targets)
 
 
 class Session:

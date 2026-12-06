@@ -5,12 +5,14 @@ they never mix with the regular Slime player's data or checkpoints. Besides the
 viewport picture, each frame carries numeric state the regular player never sees.
 The game checkout computes that state and owns its meaning:
 
-- `state`: exact positions, velocities, and timers of the player, enemies,
-  projectiles, hazards, and telegraphed attacks, plus everything else the
-  picture shows (screen and menus, walls, exits, pickups, map, allies, run
-  status). The model reads it with each picture.
-- `state_targets`: oracle values such as the intercept aim point and time to
-  the next hit. They train an auxiliary head only. Play never reads it.
+- `state`: exact positions, velocities, and timers of the player, enemies, and
+  incoming threats, plus everything else the picture shows. The model reads it
+  with each picture, or instead of it with `--state-only`.
+- `state_targets`: oracle values such as the intercept aim point and the time
+  to the next hit for each movement direction. They train an auxiliary head
+  only. Play never reads them.
+
+Values are matched by name, so the game can add or reorder them between versions.
 
 Live actions are still sampled from the model's learned distributions. Controls,
 live play, and the upgrade-choice model are shared with `integrations.slime`.
