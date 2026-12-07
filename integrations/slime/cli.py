@@ -1,6 +1,7 @@
 """Register commands for the Slime adapter."""
 
 import argparse
+import importlib.util
 import json
 import os
 import signal
@@ -56,6 +57,37 @@ def _trainer(game):
 def live_available():
     game = _game_checkout()
     return (game / "project.godot").is_file() and _trainer(game).is_file()
+
+
+def _format_action_label(name):
+    text = str(name).replace("_", " ").replace("-", " ").strip()
+    if not text:
+        return str(name)
+    if text.lower().startswith("ui "):
+        return "UI " + text[3:]
+    return text[0].upper() + text[1:]
+
+
+def action_labels():
+    """Display labels for hashed control IDs, loaded from the local game checkout when available."""
+    game = _game_checkout()
+    schema_file = game / "tools" / "player_bridge" / "schema.py"
+    if not schema_file.is_file():
+        return {}
+    try:
+        spec = importlib.util.spec_from_file_location("_slime_local_schema", schema_file)
+        if spec is None or spec.loader is None:
+            return {}
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        keys = getattr(module, "KEYS", ())
+        if not keys:
+            return {}
+        from . import capture_bindings
+
+        return {action_id: _format_action_label(raw) for raw, action_id in capture_bindings(keys).items()}
+    except Exception:
+        return {}
 
 
 def _run_live(argv):

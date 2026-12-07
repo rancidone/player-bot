@@ -622,6 +622,11 @@ function renderLiveControls() {
   const current = picker.value;
   picker.replaceChildren(...models.map(model => new Option(model.name, model.path)));
   if (models.some(model => model.path === current)) picker.value = current;
+  const recIntegration = document.getElementById('recIntegration');
+  const currentIntegration = recIntegration.value;
+  recIntegration.replaceChildren(...integrations.map(id => new Option(id, id)));
+  if (integrations.includes(currentIntegration)) recIntegration.value = currentIntegration;
+  document.getElementById('recIntegrationRow').hidden = integrations.length < 2;
 }
 
 async function startLiveRun(action) {
@@ -636,8 +641,10 @@ async function startLiveRun(action) {
     fresh: document.getElementById(prefix + 'Fresh').checked,
     video: document.getElementById(prefix + 'Video').checked,
   };
-  if (record) body.mode = value('Mode');
-  else Object.assign(body, { model: value('Model'), threshold: Number(value('Thresh')) });
+  if (record) {
+    body.mode = value('Mode');
+    if (value('Integration')) body.integration = value('Integration');
+  } else Object.assign(body, { model: value('Model'), threshold: Number(value('Thresh')) });
   if (bench) body.episodes = Number(document.getElementById('benchEpisodes').value);
   try {
     await api(`/api/jobs/${action}`, body);

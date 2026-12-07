@@ -17,6 +17,17 @@ from training_events import output_text
 
 POLL_INTERVAL = 0.25
 LOG_BATCH = 256
+TRAIN_RUNNER_ENV = "PLAYER_BOT_TRAIN_RUNNER"
+
+
+def resolve_worker_command(argv, worker_command=None):
+    if worker_command is not None:
+        return worker_command
+    if argv and argv[0] == "train":
+        runner = os.environ.get(TRAIN_RUNNER_ENV, "").strip()
+        if runner:
+            return [*shlex.split(runner), *argv]
+    return [sys.executable, "-u", str(ROOT / "player.py"), "--worker", *argv]
 
 
 class JobStore:
@@ -139,7 +150,7 @@ class Job:
         self.id = store.create(argv, cwd)
         try:
             proc = subprocess.Popen(
-                worker_command or [sys.executable, "-u", str(ROOT / "player.py"), "--worker", *argv],
+                resolve_worker_command(argv, worker_command),
                 cwd=cwd,
                 stdin=None if terminal else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,

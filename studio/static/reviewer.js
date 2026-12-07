@@ -1436,7 +1436,7 @@ function runButton(r) {
   name.textContent = r.name;
   const meta = document.createElement('span');
   meta.className = 'rv-run-meta';
-  meta.textContent = `${r.frames}f · ${r.duration}s · ${r.source}`;
+  meta.textContent = `${r.frames}f · ${r.duration}s · ${r.source}${r.build ? ` · ${r.build}` : ''}`;
   btn.append(name, meta);
   if (r.bad) {
     const bad = document.createElement('span');

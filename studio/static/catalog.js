@@ -656,6 +656,7 @@ function runBadges(r) {
     badges.push(p);
   };
   pill('blue', r.action_schema.id, 'Integration');
+  if (r.build) pill('', r.build, 'Recorded build');
   if (r.coached > 0) pill('mint', `${r.coached} coached`);
   if (r.bad > 0) pill('red', `${r.bad} bad`);
   if (r.skipped > 0) pill('', `${r.skipped} skip`);

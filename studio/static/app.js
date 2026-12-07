@@ -18,6 +18,8 @@ let JOB_EVENTS = null;
 let openRequest = 0;
 
 function actionLabel(action) {
+  const custom = STATE?.action_labels?.[action];
+  if (custom) return custom;
   return action.replaceAll(/[_-]/g, ' ').replace(/^./, char => char.toUpperCase());
 }
 
