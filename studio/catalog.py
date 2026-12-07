@@ -119,7 +119,10 @@ def list_models():
     if not MODELS_DIR.is_dir():
         return []
     out = []
-    for child in MODELS_DIR.glob("*.pt"):
+    for child in MODELS_DIR.rglob("*.pt"):
+        rel = child.relative_to(MODELS_DIR)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
         meta = {
             "format": 0,
             "action_schema": None,
@@ -153,9 +156,10 @@ def list_models():
         except Exception:
             pass
         st = child.stat()
+        rel_str = rel.as_posix()
         out.append({
-            "name": child.name,
-            "path": f"models/{child.name}",
+            "name": rel_str,
+            "path": f"models/{rel_str}",
             "mtime": st.st_mtime,
             "bytes": st.st_size,
             **meta,
@@ -172,6 +176,13 @@ def next_model_path():
     return f"models/v{n}.pt"
 
 
+def _safe_model_rel(text):
+    parts = [p for p in str(text or "").strip().split("/") if p]
+    if not parts:
+        raise ValueError("Invalid model name.")
+    return "/".join(safe_name(part) for part in parts)
+
+
 def normalize_model_out(raw):
     text = str(raw or "").strip()
     if not text:
@@ -180,7 +191,7 @@ def normalize_model_out(raw):
         text = text[len("models/"):]
     if text.endswith(".pt"):
         text = text[:-3]
-    return f"models/{safe_name(text)}.pt"
+    return f"models/{_safe_model_rel(text)}.pt"
 
 
 def existing_run(raw):
@@ -195,11 +206,11 @@ def existing_run(raw):
 
 
 def existing_model(raw):
-    """A checkpoint the UI listed, as models/<name>.pt."""
+    """A checkpoint the UI listed, as models/<name>.pt (including subdirectories)."""
     text = str(raw or "").strip()
     if text.startswith("models/"):
         text = text[len("models/"):]
-    rel = f"models/{safe_name(text)}"
+    rel = f"models/{_safe_model_rel(text)}"
     if not rel.endswith(".pt") or not (ROOT / rel).is_file():
         raise ValueError(f"Model not found: {raw}")
     return rel

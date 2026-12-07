@@ -610,23 +610,23 @@ function showLatestJob() {
 }
 
 function renderLiveControls() {
+  renderIntegrationSwitch();
   const integrations = STATE.live_integrations || [];
   const available = integrations.length > 0;
-  const models = STATE.models.filter(model => integrations.includes(model.action_schema?.id));
+  const activeLive = !ACTIVE_INTEGRATION || integrations.includes(ACTIVE_INTEGRATION);
+  const models = STATE.models.filter(model => {
+    const id = model.action_schema?.id;
+    return integrations.includes(id) && (!ACTIVE_INTEGRATION || id === ACTIVE_INTEGRATION);
+  });
   document.getElementById('viewBtnPlay').hidden = !available;
   document.getElementById('playUnavailable').hidden = available;
-  document.getElementById('recordLaunch').disabled = !available;
+  document.getElementById('recordLaunch').disabled = !(available && activeLive);
   document.getElementById('playLaunch').disabled = models.length === 0;
   document.getElementById('benchLaunch').disabled = models.length === 0;
   const picker = document.getElementById('playModel');
   const current = picker.value;
   picker.replaceChildren(...models.map(model => new Option(model.name, model.path)));
   if (models.some(model => model.path === current)) picker.value = current;
-  const recIntegration = document.getElementById('recIntegration');
-  const currentIntegration = recIntegration.value;
-  recIntegration.replaceChildren(...integrations.map(id => new Option(id, id)));
-  if (integrations.includes(currentIntegration)) recIntegration.value = currentIntegration;
-  document.getElementById('recIntegrationRow').hidden = integrations.length < 2;
 }
 
 async function startLiveRun(action) {
@@ -643,7 +643,7 @@ async function startLiveRun(action) {
   };
   if (record) {
     body.mode = value('Mode');
-    if (value('Integration')) body.integration = value('Integration');
+    if (ACTIVE_INTEGRATION) body.integration = ACTIVE_INTEGRATION;
   } else Object.assign(body, { model: value('Model'), threshold: Number(value('Thresh')) });
   if (bench) body.episodes = Number(document.getElementById('benchEpisodes').value);
   try {

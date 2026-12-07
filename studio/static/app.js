@@ -1,6 +1,7 @@
 // Core Studio state, HTTP helpers, tab switching, and UI layout persistence.
 let STATE = null;
 let MAIN_VIEW = 'analytics';
+let ACTIVE_INTEGRATION = localStorage.getItem('playerbot_integration') || '';
 let ROLES = {}; // run.path -> 'train' | 'valid' | 'test' | 'off'
 let ACTIVE_RUN = null; // run name
 let RUN_DATA = null;   // {info, rows}
@@ -21,6 +22,52 @@ function actionLabel(action) {
   const custom = STATE?.action_labels?.[action];
   if (custom) return custom;
   return action.replaceAll(/[_-]/g, ' ').replace(/^./, char => char.toUpperCase());
+}
+
+function availableIntegrations() {
+  const ordered = [];
+  const add = id => { if (id && !ordered.includes(id)) ordered.push(id); };
+  for (const id of (STATE?.live_integrations || [])) add(id);
+  const rest = new Set();
+  for (const r of (STATE?.runs || [])) if (r.action_schema?.id) rest.add(r.action_schema.id);
+  for (const m of (STATE?.models || [])) if (m.action_schema?.id) rest.add(m.action_schema.id);
+  for (const id of [...rest].sort()) add(id);
+  return ordered;
+}
+
+function renderIntegrationSwitch() {
+  const host = document.getElementById('integrationSwitch');
+  if (!host) return;
+  const list = availableIntegrations();
+  if (!list.length) {
+    ACTIVE_INTEGRATION = '';
+    host.hidden = true;
+    return;
+  }
+  if (!list.includes(ACTIVE_INTEGRATION)) {
+    ACTIVE_INTEGRATION = list[0];
+    try { localStorage.setItem('playerbot_integration', ACTIVE_INTEGRATION); } catch {}
+  }
+  host.hidden = list.length < 2;
+  host.replaceChildren(...list.map(id => {
+    const btn = document.createElement('button');
+    btn.textContent = id;
+    btn.className = id === ACTIVE_INTEGRATION ? 'active' : '';
+    btn.setAttribute('aria-pressed', id === ACTIVE_INTEGRATION ? 'true' : 'false');
+    btn.onclick = () => setActiveIntegration(id);
+    return btn;
+  }));
+}
+
+function setActiveIntegration(id) {
+  if (ACTIVE_INTEGRATION === id) return;
+  ACTIVE_INTEGRATION = id;
+  try { localStorage.setItem('playerbot_integration', id); } catch {}
+  renderIntegrationSwitch();
+  if (typeof renderLiveControls === 'function') renderLiveControls();
+  if (typeof renderModels === 'function') renderModels();
+  if (typeof renderRuns === 'function') renderRuns();
+  if (typeof updateTrainGuard === 'function') updateTrainGuard();
 }
 
 function sameSchema(left, right) {

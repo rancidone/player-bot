@@ -18,6 +18,7 @@
     <button id="viewBtnAnalytics" class="active" onclick="setMainView('analytics')">Analytics</button>
     <button id="viewBtnReviewer" onclick="setMainView('reviewer')">Reviewer</button>
   </nav>
+  <div id="integrationSwitch" class="view-switch" role="group" aria-label="Integration" hidden></div>
   <div class="header-job">
     <span id="jobPill" class="pill">Idle</span>
     <button id="jobStrip" class="job-strip" style="display:none" onclick="openHeaderJob()" title="Open the job in Live">
@@ -187,9 +188,6 @@
           <div><h2 class="a-title" id="recHead">Record</h2>
           <div class="a-sub">Use Shift+C in game to start or save a manual capture.</div></div>
         </div>
-        <div class="form-row" id="recIntegrationRow" hidden><label for="recIntegration">Integration</label>
-          <select id="recIntegration"></select>
-        </div>
         <div class="form-row"><label for="recMode">Capture mode</label>
           <select id="recMode">
             <option value="manual">In-game start and stop</option>
@@ -345,7 +343,6 @@
           <div class="a-controls">
             <input id="trainRunSearch" type="text" aria-label="Find run by name" placeholder="Find run by name" oninput="renderRuns()" style="min-width:160px" />
             <select id="trainRunTag" aria-label="Filter by tag" onchange="renderRuns()" title="Only runs with a bookmark tag"></select>
-            <select id="trainIntegration" aria-label="Filter by integration" onchange="renderRuns()"></select>
             <select id="trainRunRole" aria-label="Filter by role" onchange="renderRuns()">
               <option value="">Any role</option>
               <option value="train">Train</option>

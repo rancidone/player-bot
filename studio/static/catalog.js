@@ -444,9 +444,10 @@ function renderModels() {
   const fromSel = document.getElementById('trainFrom');
   const prevFrom = fromSel.value;
   const hadModels = fromSel.options.length > 1;
-  document.getElementById('modelCount').textContent = STATE.models.length;
+  const visibleModels = STATE.models.filter(m => !ACTIVE_INTEGRATION || !m.action_schema || m.action_schema.id === ACTIVE_INTEGRATION);
+  document.getElementById('modelCount').textContent = visibleModels.length;
   fromSel.innerHTML = '<option value="">Fresh network (viewport pixels)</option>';
-  for (const m of STATE.models) {
+  for (const m of visibleModels) {
     // Offer supported checkpoints as starting points.
     if (!m.action_schema) continue;
     const rev = m.revision || 1;
@@ -455,7 +456,7 @@ function renderModels() {
   if (prevFrom && [...fromSel.options].some(o => o.value === prevFrom)) {
     fromSel.value = prevFrom;
   } else if (!hadModels) {
-    const latest = STATE.models.find(m => Boolean(m.action_schema));
+    const latest = visibleModels.find(m => Boolean(m.action_schema));
     if (latest) {
       fromSel.value = latest.path;
       document.getElementById('trainOut').value = modelShortName(latest.path);
@@ -464,18 +465,18 @@ function renderModels() {
     }
   }
   ROLES_FROM_MODEL_PENDING = false;
-  if (!STATE.models.some(m => m.path === SEL_MODEL)) {
-    SEL_MODEL = fromSel.value || STATE.models[0]?.path || null;
+  if (!visibleModels.some(m => m.path === SEL_MODEL)) {
+    SEL_MODEL = fromSel.value || visibleModels[0]?.path || null;
   }
 
   // Old-format models won't load; hide them unless asked.
-  const oldCount = STATE.models.filter(m => !m.action_schema).length;
+  const oldCount = visibleModels.filter(m => !m.action_schema).length;
   const showOld = document.getElementById('modelShowOld').checked;
   document.getElementById('modelOldWrap').style.display = oldCount ? '' : 'none';
   document.getElementById('modelOldLabel').textContent = `Show ${oldCount} old-format`;
 
   const query = document.getElementById('modelSearch').value.trim().toLowerCase();
-  const shown = STATE.models.filter(m => {
+  const shown = visibleModels.filter(m => {
     const parent = m.parent && m.parent !== m.path ? modelShortName(m.parent) : '';
     if (!m.action_schema && !showOld) return false;
     return !query || `${m.name} ${parent}`.toLowerCase().includes(query);
@@ -691,7 +692,11 @@ function deleteRunButton(r) {
 function sidebarRuns() {
   const tag = document.getElementById('tagFilter').value;
   const query = document.getElementById('runSearch').value.trim().toLowerCase();
-  return (STATE?.runs || []).filter(r => (!tag || r.tags.includes(tag)) && (!query || r.name.toLowerCase().includes(query)));
+  return (STATE?.runs || []).filter(r =>
+    (!ACTIVE_INTEGRATION || r.action_schema.id === ACTIVE_INTEGRATION)
+    && (!tag || r.tags.includes(tag))
+    && (!query || r.name.toLowerCase().includes(query))
+  );
 }
 
 // The Train view's table, after its filters and sort.
@@ -699,7 +704,7 @@ function shownRuns() {
   const query = document.getElementById('trainRunSearch').value.trim().toLowerCase();
   const tag = document.getElementById('trainRunTag').value;
   const role = document.getElementById('trainRunRole').value;
-  const integration = document.getElementById('trainIntegration').value;
+  const integration = ACTIVE_INTEGRATION;
   const source = document.getElementById('trainRunSource').value;
   const sort = document.getElementById('trainRunSort').value;
   const used = runUsage();
@@ -732,9 +737,9 @@ function fillTagSelect(select, tags, allLabel) {
 }
 
 function renderRuns() {
-  const integrations = [...new Set(STATE.runs.map(run => run.action_schema.id))].sort();
-  fillTagSelect(document.getElementById('trainIntegration'), integrations, 'Any integration');
-  const tags = [...new Set(STATE.runs.flatMap(r => r.tags || []))].sort();
+  renderIntegrationSwitch();
+  const scoped = (STATE.runs || []).filter(r => !ACTIVE_INTEGRATION || r.action_schema.id === ACTIVE_INTEGRATION);
+  const tags = [...new Set(scoped.flatMap(r => r.tags || []))].sort();
   fillTagSelect(document.getElementById('tagFilter'), tags, 'All runs');
   fillTagSelect(document.getElementById('trainRunTag'), tags, 'Any tag');
   document.getElementById('tagFilterRow').style.display = tags.length ? 'flex' : 'none';
